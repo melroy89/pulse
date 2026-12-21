@@ -1,0 +1,351 @@
+"""Discover local inference listeners and read their public telemetry."""
+
+from concurrent.futures import ThreadPoolExecutor
+import json
+import math
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+from urllib.error import HTTPError
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+
+
+from credentials import lookup_token, normalize_token
+
+
+DEFAULT_PORTS = {
+    5000: None, 7000: None, 7001: None, 8000: "vLLM", 8001: None,
+    8080: "llama.cpp", 8081: None, 11434: "Ollama", 30000: "SGLang",
+}
+PROCESS_ENGINES = {
+    "llama-server": "llama.cpp", "llama-server-vulkan": "llama.cpp",
+    "ollama": "Ollama", "vllm": "vLLM", "VLLM::EngineCore": "vLLM",
+    "unsloth": "Unsloth Studio", "sglang-server": "SGLang",
+}
+
+
+class LocalMetricsOnly(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def request(opener, base, path, token=None):
+    try:
+        req = Request(base + path)
+        if token:
+            req.add_unredirected_header("Authorization", f"Bearer {token}")
+        with opener.open(req, timeout=0.25) as response:
+            return response.status, response.read(1024 * 1024).decode("utf-8", "replace")
+    except HTTPError as error:
+        return error.code, ""
+    except OSError:
+        return 0, ""
+
+
+def as_json(body, expected):
+    try:
+        value = json.loads(body)
+    except ValueError:
+        value = None
+    if isinstance(value, expected):
+        return value
+    return {} if expected is dict else []
+
+
+def engine_for(pid):
+    try:
+        proc = Path("/proc") / pid
+        cmd = (proc / "cmdline").read_bytes().split(b"\0")
+        for raw in cmd[:8]:
+            name = Path(raw.decode(errors="replace")).name
+            if name in PROCESS_ENGINES:
+                return PROCESS_ENGINES[name]
+            if name.startswith(("sglang.launch_server", "sglang.srt.entrypoints")):
+                return "SGLang"
+            if name.startswith("vllm.entrypoints"):
+                return "vLLM"
+    except OSError:
+        pass
+    return None
+
+
+def studio_parent(pid):
+    """Identify a same-user llama.cpp child launched from Studio's install."""
+    if not pid:
+        return None
+    proc = Path("/proc") / pid
+    try:
+        uid = os.getuid()
+        if proc.stat().st_uid != uid:
+            return None
+        parent = re.search(r"^PPid:\s+(\d+)$", (proc / "status").read_text(), re.M)
+        if not parent or (Path("/proc") / parent[1]).stat().st_uid != uid:
+            return None
+        if engine_for(parent[1]) != "Unsloth Studio":
+            return None
+        executable = (proc / "exe").resolve(strict=True)
+        if executable.name == "llama-server" and executable.is_relative_to(Path.home() / ".unsloth/llama.cpp"):
+            return parent[1]
+    except OSError:
+        pass
+    return None
+
+
+def managed_backend_token(pid, port):
+    """Use Studio's private key only for its own verified loopback child."""
+    if not studio_parent(pid):
+        return None
+    proc = Path("/proc") / pid
+    auth_dir = Path.home() / ".unsloth/studio/auth"
+    try:
+        uid = os.getuid()
+        argv = (proc / "cmdline").read_bytes().decode().rstrip("\0").split("\0")
+        options = dict(zip(argv, argv[1:]))
+        if options.get("--port") != str(port):
+            return None
+        key = Path(options.get("--api-key-file", ""))
+        if key.parent != auth_dir or not re.fullmatch(r"llama_api_key_[a-f0-9]+", key.name):
+            return None
+        directory = auth_dir.stat()
+        if auth_dir.resolve(strict=True) != auth_dir or directory.st_uid != uid or directory.st_mode & 0o077:
+            return None
+
+        fd = os.open(key, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as file:
+            metadata = os.fstat(file.fileno())
+            if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != uid or metadata.st_mode & 0o077:
+                return None
+            raw = file.read(8193)
+        return normalize_token(raw.decode("ascii")) if len(raw) <= 8192 else None
+    except (OSError, UnicodeError, ValueError):
+        return None
+
+
+def local_listeners():
+    """Limit discovery to recognised process owners and known local ports."""
+    try:
+        result = subprocess.run(["ss", "-H", "-lntp"], capture_output=True,
+                                text=True, timeout=0.25, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    targets = {}
+    for line in result.stdout.splitlines():
+        fields = line.split()
+        if len(fields) < 5:
+            continue
+        address, _, port_text = fields[3].rpartition(":")
+        if not port_text.isdecimal():
+            continue
+        port = int(port_text)
+        address = address.strip("[]")
+        if address not in {"127.0.0.1", "::1", "0.0.0.0", "::", "*"}:
+            continue
+        pids = sorted(set(re.findall(r"pid=(\d+)", line)))
+        engine = next((name for pid in pids if (name := engine_for(pid))), None)
+        if engine is None and port not in DEFAULT_PORTS:
+            continue
+        host = "[::1]" if address in {"::", "::1"} else "127.0.0.1"
+        # A listener's owner identifies dual-stack aliases before probing, even
+        # when only one address is authenticated and reveals the metrics format.
+        key = (tuple(pids) if pids else host, port)
+        if key not in targets or host == "127.0.0.1":
+            owner = None
+            if len(pids) == 1 and engine and address in {"127.0.0.1", "::1"}:
+                owner = pids[0]
+            targets[key] = (host, port, engine or DEFAULT_PORTS.get(port), bool(engine), owner)
+
+    return sorted(targets.values(), key=lambda target: (not target[3], target[1]))[:16]
+
+
+def samples(body, metric, mode=None):
+    pattern = rf"^{re.escape(metric)}(?:\{{([^\n]*)\}})?[ \t]+([^\s]+)"
+    result = []
+    for labels, raw in re.findall(pattern, body, re.M):
+        try:
+            value = float(raw)
+        except ValueError:
+            continue
+        if mode and not re.search(rf'(?:^|,)mode="{re.escape(mode)}"(?:,|$)', labels):
+            continue
+        if math.isfinite(value) and value >= 0:
+            model = re.search(r'(?:^|,)model_name="([^"]+)"', labels)
+            result.append((model[1] if model else None, value))
+    return result
+
+
+def total(body, metric):
+    values = samples(body, metric)
+    return sum(value for _, value in values) if values else None
+
+
+def valid_number(value):
+    return value if isinstance(value, (int, float)) and math.isfinite(value) else None
+
+
+def decoded_slots(slots):
+    counters = {}
+    for slot in slots:
+        slot_id, task = slot.get("id"), slot.get("id_task")
+        token = slot.get("next_token")
+        if isinstance(token, list):
+            token = token[0] if token else None
+        decoded = valid_number(token.get("n_decoded")) if isinstance(token, dict) else None
+        if isinstance(slot_id, int) and isinstance(task, int) and decoded is not None:
+            counters[f"{slot_id}:{task}"] = decoded
+    return counters
+
+
+def probe(target):
+    host, port, hint, confirmed, owner = target
+    base = f"http://{host}:{port}"
+    opener = build_opener(ProxyHandler({}), LocalMetricsOnly())
+    result = {"id": base, "telemetry_id": base, "port": port, "engine": hint}
+
+    token = None
+    keyring_status = None
+    authorization_required = False
+    authentication = False
+    managed = False
+
+    def get(path):
+        nonlocal token, keyring_status, authorization_required, authentication, managed
+        status, response = request(opener, base, path, token)
+        if status in {401, 403} and not authentication:
+            authentication = True
+            token, keyring_status = lookup_token(base)
+            if not token and hint == "llama.cpp":
+                token = managed_backend_token(owner, port)
+                managed = bool(token)
+            if token:
+                status, response = request(opener, base, path, token)
+        if status in {401, 403}:
+            authorization_required = True
+        return status, response
+
+    def annotated(server):
+        managed_ok = managed and not authorization_required
+        return result | server | {
+            "authentication": authentication and not managed_ok,
+            "has_token": bool(token) and not managed,
+            "managed_authentication": managed_ok,
+        }
+
+    _, metrics = get("/metrics")
+    if "llamacpp:" in metrics or hint == "llama.cpp":
+        _, raw_slots = get("/slots")
+        payload = as_json(raw_slots, (list, dict))
+        if isinstance(payload, dict):
+            payload = [payload]
+        slots = [slot for slot in payload
+                 if isinstance(slot, dict) and isinstance(slot.get("is_processing"), bool)]
+        active = [slot for slot in slots if slot["is_processing"]]
+        rates = [valid_number(timing.get("predicted_per_second"))
+                 for slot in active if isinstance(timing := slot.get("timings"), dict)]
+        rates = [value for value in rates if value is not None]
+        generated = total(metrics, "llamacpp:tokens_predicted_total")
+        if slots or generated is not None:
+            return annotated({
+                "engine": hint if confirmed else "llama.cpp",
+                "status": "online", "generated": generated,
+                "active": len(active) if slots else total(metrics, "llamacpp:requests_processing"),
+                "throughput": sum(rates) if rates else None,
+                "slots": decoded_slots(active),
+            })
+    if "vllm:" in metrics:
+        counters = samples(metrics, "vllm:generation_tokens_total")
+        if counters:
+            models = {model for model, _ in counters if model}
+            return annotated({
+                "engine": "vLLM", "status": "online",
+                "generated": sum(value for _, value in counters),
+                "active": total(metrics, "vllm:num_requests_running"),
+                "model": next(iter(models)) if len(models) == 1 else None,
+            })
+    if hint == "SGLang" or "sglang:" in metrics:
+        decode = samples(metrics, "sglang:realtime_tokens_total", "decode")
+        _, body = get("/v1/loads")
+        loads = as_json(body, (list, dict))
+        if isinstance(loads, dict):
+            loads = loads.get("loads", loads.get("ranks", [loads]))
+        if isinstance(loads, list):
+            counts = []
+            running = []
+            for load in loads:
+                if not isinstance(load, dict):
+                    continue
+                active = valid_number(load.get("num_running_reqs"))
+                if active is not None:
+                    running.append(active)
+                moments = load.get("decode_moments")
+                if isinstance(moments, list) and len(moments) > 5:
+                    count = valid_number(moments[5])
+                    if count is not None:
+                        counts.append(count)
+            if counts:
+                return annotated({"engine": "SGLang", "status": "online",
+                                 "generated": sum(counts),
+                                 "active": sum(running) if running else None})
+        if decode:
+            return annotated({
+                "engine": "SGLang", "status": "online",
+                "generated": sum(value for _, value in decode),
+                "active": total(metrics, "sglang:num_running_reqs"),
+            })
+    if hint == "Ollama":
+        _, body = get("/api/ps")
+        models = as_json(body, dict).get("models")
+        if isinstance(models, list):
+            model = next((item.get("name") for item in models
+                          if isinstance(item, dict) and isinstance(item.get("name"), str)), None)
+            return annotated({"status": "no-metrics", "model": model})
+    if hint == "Unsloth Studio":
+        get("/api/inference/status")
+    if confirmed or authorization_required:
+        status = "no-metrics"
+        if authorization_required:
+            status = "token-rejected" if token else keyring_status or "auth"
+        return annotated({"engine": hint or "Inference", "status": status})
+    return None
+
+
+def discover(port):
+    if port < 0:
+        return []
+    if port:
+        targets = [("127.0.0.1", port, "llama.cpp", True, None)]
+    else:
+        targets = local_listeners()
+    if not targets:
+        return []
+    studios = {target[4] for target in targets if target[4] and target[2] == "Unsloth Studio"}
+    backends = {}
+    primary = []
+    for target in targets:
+        parent = studio_parent(target[4]) if target[2] == "llama.cpp" else None
+        if parent in studios:
+            backends.setdefault(parent, []).append(target)
+        else:
+            primary.append(target)
+
+    def preferred_probe(target):
+        studio = probe(target)
+        if target[2] != "Unsloth Studio" or (studio and studio["status"] == "online"):
+            return studio
+        for child in backends.get(target[4], ()):
+            backend = probe(child)
+            if backend and backend["status"] == "online":
+                # Keep the Studio endpoint as the identity and keyring target.
+                # A separate telemetry identity keeps counter deltas meaningful.
+                return studio | {
+                    key: backend.get(key) for key in
+                    ("telemetry_id", "generated", "status", "active", "throughput", "slots")
+                } | {
+                    "authentication": studio["has_token"],
+                    "managed_authentication": backend["managed_authentication"],
+                }
+        return studio
+
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        return [server for server in pool.map(preferred_probe, primary) if server]

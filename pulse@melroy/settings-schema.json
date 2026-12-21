@@ -1,0 +1,180 @@
+{
+    "layout": {
+        "type": "layout",
+        "pages": [
+            "panel-page",
+            "updates-page",
+            "inference-page"
+        ],
+        "panel-page": {
+            "type": "page",
+            "title": "Panel",
+            "sections": [
+                "appearance",
+                "hardware"
+            ]
+        },
+        "updates-page": {
+            "type": "page",
+            "title": "Updates",
+            "sections": [
+                "sampling",
+                "preview"
+            ]
+        },
+        "inference-page": {
+            "type": "page",
+            "title": "Inference",
+            "sections": [
+                "inference-panel",
+                "discovery",
+                "authentication"
+            ]
+        },
+        "appearance": {
+            "type": "section",
+            "title": "Appearance",
+            "keys": [
+                "panel-icon"
+            ]
+        },
+        "hardware": {
+            "type": "section",
+            "title": "Hardware readings",
+            "keys": [
+                "panel-cpu",
+                "panel-cpu-power",
+                "panel-gpu",
+                "panel-gpu-power",
+                "panel-disk"
+            ]
+        },
+        "sampling": {
+            "type": "section",
+            "title": "Live readings",
+            "keys": [
+                "refresh-interval",
+                "history-window"
+            ]
+        },
+        "preview": {
+            "type": "section",
+            "title": "Preview",
+            "keys": [
+                "demo"
+            ]
+        },
+        "discovery": {
+            "type": "section",
+            "title": "Local inference servers",
+            "keys": [
+                "inference-mode",
+                "manual-port"
+            ]
+        },
+        "inference-panel": {
+            "type": "section",
+            "title": "Panel reading",
+            "keys": [
+                "panel-inference"
+            ]
+        },
+        "authentication": {
+            "type": "section",
+            "title": "Authentication",
+            "keys": [
+                "inference-authentication"
+            ]
+        }
+    },
+    "panel-icon": {
+        "type": "switch",
+        "default": false,
+        "description": "Show the applet icon"
+    },
+    "panel-cpu": {
+        "type": "switch",
+        "default": true,
+        "description": "CPU utilisation"
+    },
+    "panel-cpu-power": {
+        "type": "switch",
+        "default": true,
+        "description": "CPU power"
+    },
+    "panel-gpu": {
+        "type": "switch",
+        "default": true,
+        "description": "GPU utilisation"
+    },
+    "panel-gpu-power": {
+        "type": "switch",
+        "default": true,
+        "description": "GPU power"
+    },
+    "panel-disk": {
+        "type": "switch",
+        "default": true,
+        "description": "Combined disk read and write rates"
+    },
+    "panel-inference": {
+        "type": "switch",
+        "default": true,
+        "description": "Show generation speed in the panel"
+    },
+    "demo": {
+        "type": "switch",
+        "default": false,
+        "description": "Use simulated readings"
+    },
+    "inference-port": {
+        "type": "generic",
+        "default": 0
+    },
+    "refresh-interval": {
+        "type": "spinbutton",
+        "default": 1,
+        "min": 1,
+        "max": 10,
+        "step": 1,
+        "units": "seconds",
+        "description": "Refresh interval"
+    },
+    "history-window": {
+        "type": "combobox",
+        "default": 60,
+        "description": "Chart history",
+        "options": {
+            "30 seconds": 30,
+            "1 minute": 60,
+            "2 minutes": 120
+        }
+    },
+    "inference-mode": {
+        "type": "combobox",
+        "default": "automatic",
+        "description": "Discovery mode",
+        "options": {
+            "Automatic": "automatic",
+            "Manual port": "manual",
+            "Off": "off"
+        }
+    },
+    "manual-port": {
+        "type": "spinbutton",
+        "default": 8080,
+        "min": 1,
+        "max": 65535,
+        "step": 1,
+        "units": "",
+        "description": "Local port",
+        "dependency": "inference-mode=manual"
+    },
+    "inference-authentication": {
+        "type": "custom",
+        "file": "InferenceSettings.py",
+        "widget": "AuthenticationWidget",
+        "description": "Protected inference servers",
+        "default": ""
+    }
+}

@@ -1,0 +1,9 @@
+{
+    "uuid": "pulse@melroy",
+    "name": "Pulse",
+    "description": "Live CPU, GPU, disk and local inference activity",
+    "version": "1.0",
+    "max-instances": 1,
+    "cinnamon-version": ["6.8"],
+    "icon": "utilities-system-monitor"
+}
