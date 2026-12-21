@@ -3,8 +3,8 @@
         "type": "layout",
         "pages": [
             "panel-page",
-            "updates-page",
-            "inference-page"
+            "inference-page",
+            "updates-page"
         ],
         "panel-page": {
             "type": "page",
