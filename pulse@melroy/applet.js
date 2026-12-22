@@ -204,8 +204,8 @@ function demoSnapshot(time, elapsed) {
         }],
         disks: [
             { id: 'demo1', name: 'Crucial T705',
-                readRate: reading(0, 14, 1820, 5020, 33, 210, 4, 0),
-                writeRate: reading(0, 760, 115, 82, 4, 1150, 28, 0),
+                readRate: reading(0, 14, 1820, 11840, 33, 210, 4, 0),
+                writeRate: reading(0, 760, 115, 82, 4, 9840, 28, 0),
                 busy: reading(0, 38, 75, 96, 7, 58, 9, 0),
                 temperature: reading(35, 38, 48, 57, 48, 52, 43, 36) },
             { id: 'demo2', name: 'Crucial T500',
@@ -215,10 +215,10 @@ function demoSnapshot(time, elapsed) {
                 temperature: reading(32, 34, 41, 43, 38, 49, 40, 35) },
         ],
         network: [
-            { id: 'demo-ethernet', name: 'Ethernet', status: 'up', speed_mbps: 2500,
-                receiveRate: reading(0.1, 2210, 350, 8, 1.2, 26, 142, 0.2),
-                transmitRate: reading(0, 32, 14, 6, 0.8, 1240, 65, 0.1),
-                rx_dropped: 98 + Math.floor(elapsed / 12), tx_dropped: 0, rx_errors: 0, tx_errors: 0 },
+            { id: 'demo-ethernet', name: 'Ethernet', status: 'up', speed_mbps: 10000,
+                receiveRate: reading(0.1, 9480, 350, 8, 1.2, 26, 142, 0.2),
+                transmitRate: reading(0, 32, 14, 6, 0.8, 8620, 65, 0.1),
+                rx_dropped: 1284 + Math.floor(elapsed / 12), tx_dropped: 0, rx_errors: 12, tx_errors: 0 },
         ],
         memory: {
             total: 128 * GIB, available: reading(119, 101, 81, 49, 33, 25, 72, 105) * GIB,
@@ -275,8 +275,11 @@ class ReadingRow extends PopupMenu.PopupBaseMenuItem {
         this.metrics.add_child(this.firstMetricLine);
         this.metrics.add_child(this.secondMetricLine);
         this.compact = false;
-        this.values = Array.from({ length: 4 }, () => {
-            const value = new St.Label({ style_class: 'pulse-reading-value', x_expand: true });
+        this.values = Array.from({ length: 4 }, (_, column) => {
+            const value = new St.Label({
+                style_class: `pulse-metric-value pulse-metric-column-${column + 1}`,
+                x_expand: true,
+            });
             value.clutter_text.ellipsize = Pango.EllipsizeMode.END;
             this.firstMetricLine.add_child(value);
             return value;

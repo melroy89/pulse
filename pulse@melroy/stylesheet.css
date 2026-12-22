@@ -12,7 +12,7 @@
 }
 
 .pulse-reading-layout {
-    spacing: 10px;
+    spacing: 8px;
 }
 
 .pulse-reading-heading {
@@ -28,10 +28,14 @@
     font-size: 1em;
 }
 
-.pulse-reading-value {
-    width: 104px;
+.pulse-metric-value {
+    width: 92px;
     font-size: 1em;
 }
+
+.pulse-metric-column-1 { width: 104px; }
+.pulse-metric-column-2 { width: 96px; }
+.pulse-metric-column-4 { width: 108px; }
 
 .pulse-chart-box,
 .pulse-chart-plot {
