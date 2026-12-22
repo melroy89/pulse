@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+from hardware import entries
+
 
 def _read(path):
     try:
@@ -49,7 +51,7 @@ def _pressure(resource):
 def _zram_used():
     # mem_used_total includes the allocator's overhead as well as payloads.
     total = None
-    for device in Path("/sys/block").glob("zram*"):
+    for device in entries(Path("/sys/block"), "zram*"):
         fields = _read(device / "mm_stat").split()
         if len(fields) >= 3:
             value = _nonnegative_int(fields[2])
@@ -60,7 +62,7 @@ def _zram_used():
 
 def _ecc_count(name):
     total = None
-    for controller in Path("/sys/devices/system/edac/mc").glob("mc[0-9]*"):
+    for controller in entries(Path("/sys/devices/system/edac/mc"), "mc[0-9]*"):
         value = _nonnegative_int(_read(controller / name))
         if value is not None:
             total = (total or 0) + value

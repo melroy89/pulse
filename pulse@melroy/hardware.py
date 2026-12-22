@@ -1,6 +1,7 @@
 """Short-lived sysfs inventory shared by the collector's hardware readers."""
 
 from functools import lru_cache
+import shutil
 import time
 
 
@@ -11,6 +12,11 @@ def read(path):
             return file.read().decode(errors="replace").strip()
     except OSError:
         return ""
+
+
+@lru_cache(maxsize=1)
+def nvidia_executable():
+    return shutil.which("nvidia-smi")
 
 
 metadata = lru_cache(maxsize=512)(read)
@@ -39,6 +45,7 @@ def refresh_inventory():
     global _next_refresh
     now = time.monotonic()
     if now >= _next_refresh:
+        nvidia_executable.cache_clear()
         metadata.cache_clear()
         entries.cache_clear()
         resolved.cache_clear()

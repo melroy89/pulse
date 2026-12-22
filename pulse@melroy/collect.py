@@ -7,13 +7,12 @@ from contextlib import nullcontext
 from pathlib import Path
 import math
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
 import time
 from diagnostics import amd_gpu_name, diagnostics_sample
-from hardware import entries, metadata, physical_devices, read, refresh_inventory, resolved
+from hardware import entries, metadata, nvidia_executable, physical_devices, read, refresh_inventory, resolved
 from inference import InferenceDiscovery, group_listeners, local_listeners, poll_listeners
 from memory import memory_sample
 from network import network_samples
@@ -124,32 +123,59 @@ def inference_snapshot(port, probe_pool, discovery):
     return poll_listeners(group_listeners(local_listeners()), probe_pool, fresh_listener=True)
 
 
+_next_diagnostics = 0
+_diagnostics = None
+
+
+def hardware_details(now):
+    global _next_diagnostics, _diagnostics
+    if now >= _next_diagnostics:
+        _diagnostics = diagnostics_sample()
+        _next_diagnostics = now + 5
+    return _diagnostics
+
+
 def snapshot(port, pool, probe_pool, discovery):
     inference = pool.submit(inference_snapshot, port, probe_pool, discovery)
-    executable = shutil.which("nvidia-smi")
+    refresh_inventory()
+    executable = nvidia_executable()
     nvidia = pool.submit(nvidia_gpus, executable) if executable else None
     timestamp = time.monotonic()
-    refresh_inventory()
     cpu = cpu_sample()
     amd = list(amd_gpus())
     disks = list(disk_samples())
     return {
         "time": timestamp, "cpu": cpu, "gpus": amd + (nvidia.result() if nvidia else []),
         "disks": disks, "network": network_samples(), "memory": memory_sample(),
-        "diagnostics": diagnostics_sample(), "inference": inference.result(),
+        "diagnostics": hardware_details(timestamp), "inference": inference.result(),
     }
 
 
+_published_servers = None
+_next_heartbeat = 0
+
+
 def publish_inference(servers):
+    global _published_servers, _next_heartbeat
     runtime = os.environ.get("XDG_RUNTIME_DIR")
     if not runtime:
         return
+    # Only the authentication settings consume this file. Keep live rates on stdout.
+    keys = ("id", "engine", "authentication", "has_token", "status")
+    protected = [{key: server.get(key) for key in keys}
+                 for server in servers if server.get("authentication")]
+    now = time.monotonic()
+    if protected == _published_servers and now < _next_heartbeat:
+        return
+
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(mode="w", dir=runtime, delete=False) as file:
             temporary = Path(file.name)
-            json.dump({"time": time.monotonic(), "servers": servers}, file)
+            json.dump({"time": now, "servers": protected}, file)
         temporary.replace(Path(runtime) / "pulse-inference.json")
+        _published_servers = protected
+        _next_heartbeat = now + 10  # Settings discard snapshots after 25 seconds.
     except OSError:
         if temporary is not None:
             temporary.unlink(missing_ok=True)

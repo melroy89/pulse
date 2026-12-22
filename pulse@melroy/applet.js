@@ -522,6 +522,8 @@ class Pulse extends Applet.TextIconApplet {
     }
 
     on_applet_clicked() {
+        if (!this.menu.isOpen && this.pendingPopup)
+            this.renderPopup(this.pendingPopup);
         this.menu.toggle();
     }
 
@@ -703,7 +705,6 @@ class Pulse extends Applet.TextIconApplet {
         this.panelReadings = {};
         this.updatePanelLabel();
         this.updateRows([{ id: 'status', title: 'Telemetry unavailable' }]);
-        this.updateDiagnostics(null, null);
     }
 
     present(sample) {
@@ -832,10 +833,7 @@ class Pulse extends Applet.TextIconApplet {
         }
         this.panelReadings.disk = panelTransfer(totalRead, totalWrite, '↑↓', ['MiB/s', 'GiB/s', 'TiB/s'], 1024);
         this.updatePanelLabel();
-        this.updateDiagnostics(sample.diagnostics, memory);
-        if (!rows.length && !this.diagnosticsMenu.actor.visible)
-            rows.push({ id: 'empty', title: 'No popup sections visible', details: 'Choose sections in Configure → Panel' });
-        this.updateRows(rows);
+        this.updateRows(rows, sample.diagnostics, memory);
         this.previous = sample;
     }
 
@@ -940,12 +938,26 @@ class Pulse extends Applet.TextIconApplet {
         this.syncRows(this.diagnosticsMenu.menu, this.diagnosticRows, rows);
     }
 
-    updateRows(rows) {
-        this.syncRows(this.section, this.rows, rows);
+    updateRows(rows, diagnostics, memory) {
+        const ids = new Set(rows.map(row => row.id));
         for (const id of this.history.keys()) {
-            if (!this.rows.has(id))
+            if (!ids.has(id))
                 this.history.delete(id);
         }
+
+        const popup = { rows, diagnostics, memory };
+        if (this.menu.isOpen)
+            this.renderPopup(popup);
+        else
+            this.pendingPopup = popup;
+    }
+
+    renderPopup({ rows, diagnostics, memory }) {
+        this.pendingPopup = null;
+        this.updateDiagnostics(diagnostics, memory);
+        if (!rows.length && !this.diagnosticsMenu.actor.visible)
+            rows.push({ id: 'empty', title: 'No popup sections visible', details: 'Choose sections in Configure → Panel' });
+        this.syncRows(this.section, this.rows, rows);
     }
 
     syncRows(section, visible, rows) {

@@ -47,6 +47,7 @@ class AuthenticationWidget(SettingsWidget):
         self.pack_start(self._auth_box, True, True, 0)
         self._empty_notice = Gtk.Label(xalign=0, wrap=True,
                                label="No protected inference servers detected.")
+        self._empty_notice.set_no_show_all(True)  # Only refresh() controls the empty state.
         self._auth_box.pack_start(self._empty_notice, False, False, 0)
         self._endpoint_rows = {}
         self.refresh()
