@@ -577,7 +577,7 @@ class Pulse extends Applet.TextIconApplet {
             const { box, label, value, metrics } = group;
             const visible = Object.entries(metrics)
                 .filter(([key, metric]) => this[key] && this.availablePanelMetrics.has(metric)
-                    && (metric !== 'inference' || this.inferenceMode !== 'off'))
+                    && (metric !== 'inference' || (this.inferenceMode !== 'off' && this.panelReadings.inference)))
                 .map(([, metric]) => metric);
             box.visible = visible.length > 0;
             if (!visible.length)
