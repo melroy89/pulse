@@ -56,3 +56,32 @@ class DiscoveryTests(unittest.TestCase):
                 self.assertEqual(payload["servers"][0]["status"], expected)
             self.assertEqual([call.args[0] for call in probe.call_args_list],
                              [studio, backend, backend, studio, backend])
+
+    def test_hardware_only_requests_stop_and_resume_discovery(self):
+        requests = ["hardware cpu", "hardware cpu", "sample cpu", "hardware cpu",
+                    "hardware cpu", "sample cpu"]
+        with patch.object(collect, "InferenceDiscovery") as discovery, \
+             patch.object(collect, "cpu_sample", return_value={"total": 42}), \
+             patch.object(collect, "publish_inference") as publish, \
+             patch("builtins.print") as output, ThreadPoolExecutor() as pool:
+            worker = discovery.return_value.__enter__.return_value
+            worker.poll.return_value = [{"id": "test"}]
+            collect.stream_snapshots(requests, 0, pool, True)
+            self.assertEqual(discovery.call_count, 2)
+            self.assertEqual(discovery.return_value.__exit__.call_count, 2)
+            self.assertEqual(worker.poll.call_count, 2)
+            self.assertEqual(publish.call_count, 4)
+            samples = [json.loads(call.args[0]) for call in output.call_args_list]
+            self.assertEqual([bool(s["inference"]) for s in samples],
+                             [False, False, True, False, False, True])
+            self.assertTrue(all(s["cpu"]["total"] == 42 for s in samples))
+
+    def test_suspension_preserves_manual_port_and_respects_off(self):
+        requests = ["hardware ", "sample ", "hardware ", "sample "]
+        with patch.object(collect, "InferenceDiscovery") as discovery, \
+             patch.object(collect, "poll_listeners", return_value=[]) as poll, \
+             patch("builtins.print"), ThreadPoolExecutor() as pool:
+            collect.stream_snapshots(requests, 8888, pool, False)
+            collect.stream_snapshots(requests, -1, pool, False)
+            discovery.assert_not_called()
+            self.assertEqual([call.args[0][0][0][1] for call in poll.call_args_list], [8888, 8888])

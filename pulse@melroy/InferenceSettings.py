@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import time
 
-from gi.repository import GLib, Gtk
+from gi.repository import Gio, GLib, Gtk
 from JsonSettingsWidgets import SettingsWidget
 
 
@@ -58,11 +58,17 @@ class AuthenticationWidget(SettingsWidget):
 
     def start_refresh(self, *_):
         if self._refresh_source is None:
+            # The session bus releases the name even if Settings exits unexpectedly.
+            self._bus_owner = Gio.bus_own_name(
+                Gio.BusType.SESSION, "org.melroy.Pulse.InferenceSettings",
+                Gio.BusNameOwnerFlags.NONE, None, None, None)
+            self._opened_at = time.monotonic()
             self.refresh()
             self._refresh_source = GLib.timeout_add_seconds(2, self.refresh)
 
     def stop_refresh(self, *_):
         if self._refresh_source is not None:
+            Gio.bus_unown_name(self._bus_owner)
             GLib.source_remove(self._refresh_source)
             self._refresh_source = None
 
@@ -73,7 +79,9 @@ class AuthenticationWidget(SettingsWidget):
             snapshot = json.loads(path.read_text())
             fresh = time.monotonic() - snapshot["time"] < 25
             servers = snapshot["servers"] if fresh else []
-            pending = fresh and snapshot.get("discovery_pending", False)
+            # A suspended collector writes once, so its snapshot may be old on opening.
+            pending = snapshot.get("discovery_pending", False) and (
+                fresh or time.monotonic() - self._opened_at < 3)
         except (OSError, KeyError, ValueError):
             servers = []
         visible = {server["id"]: server for server in servers if server.get("authentication")}

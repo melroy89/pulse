@@ -3,6 +3,7 @@ const PopupMenu = imports.ui.popupMenu;
 const Settings = imports.ui.settings;
 const { Clutter, Gio, GLib, Pango, St } = imports.gi;
 
+const INFERENCE_SETTINGS_NAME = 'org.melroy.Pulse.InferenceSettings';
 const READING_WIDTH = 84;
 const CHART_WIDTH = 148;
 const CHART_HEIGHT = 36;
@@ -494,7 +495,9 @@ class Pulse extends Applet.TextIconApplet {
             for (const key of Object.keys(metrics))
                 this.settings.bind(key, key, () => {
                     this.updatePanelLabel();
-                    if (this.timer && this[key] && this.process?.categories !== this.hardwareCategories())
+                    if (key === 'panel-inference')
+                        this.syncInference();
+                    else if (this.timer && this[key] && this.process?.categories !== this.hardwareCategories())
                         this.sample();
                 });
         }
@@ -504,6 +507,10 @@ class Pulse extends Applet.TextIconApplet {
     }
 
     on_applet_added_to_panel() {
+        this.inferenceWatch = Gio.bus_watch_name(Gio.BusType.SESSION, INFERENCE_SETTINGS_NAME,
+            Gio.BusNameWatcherFlags.NONE,
+            () => this.syncInference(true),
+            () => this.syncInference(false));
         this.sample();
         this.startTimer();
     }
@@ -536,6 +543,8 @@ class Pulse extends Applet.TextIconApplet {
     }
 
     on_applet_removed_from_panel() {
+        if (this.inferenceWatch)
+            Gio.bus_unwatch_name(this.inferenceWatch);
         this.stopSample();
         if (this.timer)
             GLib.source_remove(this.timer);
@@ -587,6 +596,17 @@ class Pulse extends Applet.TextIconApplet {
             this.sample();
     }
 
+    wantsInference() {
+        return this.inferenceMode !== 'off' && Boolean(this['panel-inference']
+            || this['popup-inference'] || this.inferenceSettingsOpen);
+    }
+
+    syncInference(settingsOpen = this.inferenceSettingsOpen) {
+        this.inferenceSettingsOpen = settingsOpen;
+        if (this.timer && !this.demo && this.process?.inference !== this.wantsInference())
+            this.sample();
+    }
+
     hardwareCategories() {
         const enabled = {
             cpu: this['panel-cpu'] || this['panel-cpu-power'] || this['popup-cpu'],
@@ -630,7 +650,9 @@ class Pulse extends Applet.TextIconApplet {
             return GLib.SOURCE_REMOVE;
         });
         collector.categories = this.hardwareCategories();
-        const request = new GLib.Bytes(imports.byteArray.fromString(`sample ${collector.categories}\n`));
+        collector.inference = this.wantsInference();
+        const command = collector.inference ? 'sample' : 'hardware';
+        const request = new GLib.Bytes(imports.byteArray.fromString(`${command} ${collector.categories}\n`));
         collector.input.write_bytes_async(request, GLib.PRIORITY_DEFAULT, collector.cancel, (input, result) => {
             try {
                 const written = input.write_bytes_finish(result);
@@ -650,7 +672,7 @@ class Pulse extends Applet.TextIconApplet {
                         collector.timeout = 0;
                         this.present(snapshot);
                         // Settings can change while the collector is answering.
-                        if (collector.categories !== this.hardwareCategories())
+                        if (collector.categories !== this.hardwareCategories() || collector.inference !== this.wantsInference())
                             this.sample();
                     } catch {
                         this.collectorFailed(collector);

@@ -3,7 +3,7 @@
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
+from contextlib import ExitStack
 from pathlib import Path
 import math
 import re
@@ -262,23 +262,38 @@ def emit_snapshot(port, pool, probe_pool, discovery, publish, enabled=ALL_HARDWA
     print(json.dumps(sample, allow_nan=False), flush=True)
 
 
+def stream_snapshots(requests, port, pool, publish):
+    background = BackgroundDetails()
+    with ExitStack() as inference:
+        probe_pool = discovery = None
+        active = None
+        for request in requests:
+            command, separator, fields = request.rstrip("\n").partition(" ")
+            if command not in {"sample", "hardware"}:
+                continue
+            enabled = frozenset(fields.split()) if separator else ALL_HARDWARE
+            wanted = command == "sample" and port >= 0
+            if wanted != active:
+                inference.close()
+                probe_pool = discovery = None
+                if wanted:
+                    probe_pool = inference.enter_context(ThreadPoolExecutor(max_workers=16))
+                    if port == 0:
+                        discovery = inference.enter_context(InferenceDiscovery())
+                elif publish:
+                    # Clear stale endpoints once. No heartbeat while suspended.
+                    publish_inference([], pending=port >= 0)
+                active = wanted
+            emit_snapshot(port if wanted else -1, pool, probe_pool, discovery,
+                          publish and wanted, enabled, background)
+
+
 if __name__ == "__main__":
     port = int(sys.argv[1])
     options = sys.argv[2:]
-    stream = "--stream" in options
-    discovery_context = InferenceDiscovery() if stream and port == 0 else nullcontext()
-    with (
-        discovery_context as discovery,
-        ThreadPoolExecutor(max_workers=3) as pool,
-        ThreadPoolExecutor(max_workers=16) as probe_pool,
-    ):
-        if stream:
-            background = BackgroundDetails()
-            for request in sys.stdin:
-                command, separator, fields = request.rstrip("\n").partition(" ")
-                if command == "sample":
-                    enabled = frozenset(fields.split()) if separator else ALL_HARDWARE
-                    emit_snapshot(port, pool, probe_pool, discovery, "--publish" in options,
-                                  enabled, background)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        if "--stream" in options:
+            stream_snapshots(sys.stdin, port, pool, "--publish" in options)
         else:
-            emit_snapshot(port, pool, probe_pool, discovery, "--publish" in options)
+            with ThreadPoolExecutor(max_workers=16) as probe_pool:
+                emit_snapshot(port, pool, probe_pool, None, "--publish" in options)
