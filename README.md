@@ -1,4 +1,4 @@
-# Pulse
+# ![](pulse@melroy/icon.png) Pulse
 
 **See what your computer is doing, right from the Linux Mint panel.**
 
@@ -36,3 +36,7 @@ You’ll need the **Cinnamon edition with Cinnamon 6.4 or newer**.
 Browse [the Pulse source on GitHub](https://github.com/melroy89/pulse/tree/main/pulse%40melroy).
 
 </details>
+
+## License
+
+Pulse is licensed under the [GNU General Public License v3.0](LICENSE) (GPL-3.0-only).

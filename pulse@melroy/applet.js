@@ -423,6 +423,7 @@ class Pulse extends Applet.TextIconApplet {
         this.previous = null;
         this.process = null;
         this.collector = GLib.build_filenamev([metadata.path, 'collect.py']);
+        this.iconPath = GLib.build_filenamev([metadata.path, 'icon.png']);
         this.settings = new Settings.AppletSettings(this, metadata.uuid, instanceId);
         this.demoStarted = null;
         this.availablePanelMetrics = new Set();
@@ -556,7 +557,7 @@ class Pulse extends Applet.TextIconApplet {
 
     updatePanelIcon() {
         if (this.showPanelIcon)
-            this.set_applet_icon_symbolic_name('utilities-system-monitor-symbolic');
+            this.set_applet_icon_path(this.iconPath);
         else
             this.hide_applet_icon();
         this._applet_icon_box.visible = this.showPanelIcon;
