@@ -290,7 +290,13 @@ class ReadingRow extends PopupMenu.PopupBaseMenuItem {
             layout_manager: new Clutter.BinLayout(),
             style_class: 'pulse-chart-plot',
         });
-        this.chart = new St.DrawingArea({ style_class: 'pulse-chart' });
+        this.chart = new St.DrawingArea({
+            style_class: 'pulse-chart',
+            x_expand: true,
+            y_expand: true,
+            x_align: Clutter.ActorAlign.FILL,
+            y_align: Clutter.ActorAlign.FILL,
+        });
         this.chart.connect('repaint', area => this.drawChart(area));
         this.latest = new St.Label({
             style_class: 'pulse-chart-latest',
