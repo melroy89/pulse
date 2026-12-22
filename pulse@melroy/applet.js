@@ -684,14 +684,21 @@ class Pulse extends Applet.TextIconApplet {
                 group.widthKey = widthKey;
             }
             const values = visible.map(metric => this.panelReadings[metric] ?? '—');
-            value.set_text(values.join(' '));
+            const text = values.join(' ');
+            if (value.text !== text)
+                value.set_text(text);
             labels.push([label, ...values].filter(Boolean).join(' '));
         }
 
         // A text-only applet needs a visible click target even with no readings.
-        this.panelStatus.set_text(this.demo ? 'Demo' : !labels.length && !this.showPanelIcon ? 'Pulse' : '');
-        this.panelStatus.visible = Boolean(this.panelStatus.text);
-        const description = labels.join(' ') || this.panelStatus.text;
+        const status = this.demo ? 'Demo' : !labels.length && !this.showPanelIcon ? 'Pulse' : '';
+        if (this.panelStatus.text !== status)
+            this.panelStatus.set_text(status);
+        this.panelStatus.visible = Boolean(status);
+        const description = labels.join(' ') || status;
+        if (description === this.panelDescription)
+            return;
+        this.panelDescription = description;
         this.set_applet_label(description);
         this.panelContent.set_accessible_name(description);
         this.set_applet_tooltip(description
@@ -811,8 +818,12 @@ class Pulse extends Applet.TextIconApplet {
 
         if (this['popup-inference'] && this.inferenceMode !== 'off') {
             if (!servers.length) {
-                rows.push({ id: 'inference', title: 'Inference', details: this.inferenceMode === 'manual'
-                    ? 'Configured endpoint unavailable' : 'No local inference server detected' });
+                let details = 'No local inference server detected';
+                if (sample.discovery_pending)
+                    details = 'Looking for inference servers…';
+                else if (this.inferenceMode === 'manual')
+                    details = 'Configured endpoint unavailable';
+                rows.push({ id: 'inference', title: 'Inference', details });
             }
             for (const server of servers) {
                 const status = {

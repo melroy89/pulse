@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import stat
 import subprocess
+import time
 from threading import Event, Thread, local
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
@@ -17,6 +18,7 @@ from credentials import lookup_token, normalize_token
 
 PROBE_THREAD = local()
 DISCOVERY_INTERVAL = 5
+STUDIO_REFRESH_INTERVAL = 15
 
 
 DEFAULT_PORTS = {
@@ -367,7 +369,8 @@ class InferenceDiscovery:
     """Refresh listener identities independently of the metric sampler."""
 
     def __init__(self):
-        self.state = (([], {}), {})
+        self.state = None
+        self.first_scan = Event()
         self.rescan = Event()
         self.stop = Event()
         self.thread = Thread(target=self.scan, name="pulse-discovery", daemon=True)
@@ -389,12 +392,20 @@ class InferenceDiscovery:
             if changed or self.rescan.is_set():
                 self.rescan.clear()
                 targets = scan_owners()
-                if targets is not None:
+                if targets is None:
+                    self.rescan.set()  # Retry next cycle even without readable socket tables.
+                else:
                     self.state = group_listeners(targets), {}
                     previous = signature
+                self.first_scan.set()
             self.stop.wait(DISCOVERY_INTERVAL)
 
     def poll(self, probe_pool):
+        # Overlap startup with hardware sampling, without blocking on repeated failures.
+        if self.state is None:
+            self.first_scan.wait(timeout=0.3)
+        if self.state is None:
+            return None
         listeners, routes = self.state
         return poll_listeners(listeners, probe_pool, routes=routes, rescan=self.rescan)
 
@@ -408,23 +419,26 @@ def poll_listeners(listeners, probe_pool, *, fresh_listener=False, routes=None, 
     def preferred_probe(target):
         # Each primary has one worker per sample. Only remember successful routes.
         preferred = routes.get(target) if routes is not None else None
+        failed_child = None
         if preferred:
-            child, studio = preferred
-            backend = sample(child)
-            if backend and backend["status"] == "online":
-                return studio_sample(studio, backend)
+            child, studio, expires = preferred
+            if time.monotonic() < expires:
+                backend = sample(child)
+                if backend and backend["status"] == "online":
+                    return studio_sample(studio, backend)
+                failed_child = child
             del routes[target]
 
         studio = sample(target)
         if target[2] != "Unsloth Studio" or (studio and studio["status"] == "online"):
             return studio
         for child in backends.get(target[4], ()):
-            if preferred and child == preferred[0]:
+            if child == failed_child:
                 continue
             backend = sample(child)
             if backend and backend["status"] == "online":
                 if routes is not None:
-                    routes[target] = child, studio
+                    routes[target] = child, studio, time.monotonic() + STUDIO_REFRESH_INTERVAL
                 return studio_sample(studio, backend)
         return studio
 
@@ -441,6 +455,6 @@ def studio_sample(studio, backend):
         key: backend.get(key) for key in
         ("telemetry_id", "generated", "status", "active", "throughput", "slots")
     } | {
-        "authentication": studio["has_token"],
+        "authentication_status": studio["status"],
         "managed_authentication": backend["managed_authentication"],
     }

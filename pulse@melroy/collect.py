@@ -4,6 +4,7 @@ import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
+from functools import lru_cache
 from pathlib import Path
 import math
 import re
@@ -92,6 +93,15 @@ def nvidia_gpus(executable):
     return gpus
 
 
+@lru_cache(maxsize=128)
+def disk_temperature(path):
+    device = path / "device"
+    monitor = next(iter(hwmon(device).values()), None)
+    if monitor is None:
+        monitor = next(iter(hwmon(device / "hwmon").values()), None)
+    return sensor(monitor / "temp1_input", 1000) if monitor else None
+
+
 def disk_samples():
     for path in physical_devices(Path("/sys/block")):
         if read(path / "size") == "0":
@@ -99,17 +109,13 @@ def disk_samples():
         stats = read(path / "stat").split()
         if len(stats) < 10:
             continue
-        device = path / "device"
-        monitor = next(iter(hwmon(device).values()), None)
-        if monitor is None:
-            monitor = next(iter(hwmon(device / "hwmon").values()), None)
         yield {
             "id": path.name,
             "name": metadata(path / "device/model") or path.name,
             "read": int(stats[2]) * 512,
             "written": int(stats[6]) * 512,
             "busy_ms": int(stats[9]),
-            "temperature": sensor(monitor / "temp1_input", 1000) if monitor else None,
+            "temperature": disk_temperature(path),
         }
 
 
@@ -130,24 +136,29 @@ _diagnostics = None
 def hardware_details(now):
     global _next_diagnostics, _diagnostics
     if now >= _next_diagnostics:
+        disk_temperature.cache_clear()
         _diagnostics = diagnostics_sample()
         _next_diagnostics = now + 5
     return _diagnostics
 
 
 def snapshot(port, pool, probe_pool, discovery):
-    inference = pool.submit(inference_snapshot, port, probe_pool, discovery)
+    inference = pool.submit(inference_snapshot, port, probe_pool, discovery) if port >= 0 else None
     refresh_inventory()
     executable = nvidia_executable()
     nvidia = pool.submit(nvidia_gpus, executable) if executable else None
     timestamp = time.monotonic()
     cpu = cpu_sample()
     amd = list(amd_gpus())
+    diagnostics = hardware_details(timestamp)
     disks = list(disk_samples())
+    memory = memory_sample()
+    network = network_samples()
+    servers = inference.result() if inference else []
     return {
         "time": timestamp, "cpu": cpu, "gpus": amd + (nvidia.result() if nvidia else []),
-        "disks": disks, "network": network_samples(), "memory": memory_sample(),
-        "diagnostics": hardware_details(timestamp), "inference": inference.result(),
+        "disks": disks, "network": network, "memory": memory,
+        "diagnostics": diagnostics, "inference": servers or [], "discovery_pending": servers is None,
     }
 
 
@@ -155,26 +166,30 @@ _published_servers = None
 _next_heartbeat = 0
 
 
-def publish_inference(servers):
+def publish_inference(servers, pending=False):
     global _published_servers, _next_heartbeat
     runtime = os.environ.get("XDG_RUNTIME_DIR")
     if not runtime:
         return
     # Only the authentication settings consume this file. Keep live rates on stdout.
-    keys = ("id", "engine", "authentication", "has_token", "status")
-    protected = [{key: server.get(key) for key in keys}
-                 for server in servers if server.get("authentication")]
+    protected = []
+    for server in servers:
+        if server.get("authentication"):
+            settings = {key: server[key] for key in ("id", "engine", "authentication", "has_token")}
+            settings["status"] = server.get("authentication_status", server["status"])
+            protected.append(settings)
+    payload = {"servers": protected, "discovery_pending": pending}
     now = time.monotonic()
-    if protected == _published_servers and now < _next_heartbeat:
+    if payload == _published_servers and now < _next_heartbeat:
         return
 
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(mode="w", dir=runtime, delete=False) as file:
             temporary = Path(file.name)
-            json.dump({"time": now, "servers": protected}, file)
+            json.dump({"time": now, **payload}, file)
         temporary.replace(Path(runtime) / "pulse-inference.json")
-        _published_servers = protected
+        _published_servers = payload
         _next_heartbeat = now + 10  # Settings discard snapshots after 25 seconds.
     except OSError:
         if temporary is not None:
@@ -184,7 +199,7 @@ def publish_inference(servers):
 def emit_snapshot(port, pool, probe_pool, discovery, publish):
     sample = snapshot(port, pool, probe_pool, discovery)
     if publish:
-        publish_inference(sample["inference"])
+        publish_inference(sample["inference"], sample["discovery_pending"])
     print(json.dumps(sample, allow_nan=False), flush=True)
 
 

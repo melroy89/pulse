@@ -45,8 +45,7 @@ class AuthenticationWidget(SettingsWidget):
         super().__init__()
         self._auth_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         self.pack_start(self._auth_box, True, True, 0)
-        self._empty_notice = Gtk.Label(xalign=0, wrap=True,
-                               label="No protected inference servers detected.")
+        self._empty_notice = Gtk.Label(xalign=0, wrap=True)
         self._empty_notice.set_no_show_all(True)  # Only refresh() controls the empty state.
         self._auth_box.pack_start(self._empty_notice, False, False, 0)
         self._endpoint_rows = {}
@@ -60,10 +59,13 @@ class AuthenticationWidget(SettingsWidget):
         GLib.source_remove(self._refresh_source)
 
     def refresh(self):
+        pending = False
         try:
             path = Path(os.environ["XDG_RUNTIME_DIR"]) / "pulse-inference.json"
             snapshot = json.loads(path.read_text())
-            servers = snapshot["servers"] if time.monotonic() - snapshot["time"] < 25 else []
+            fresh = time.monotonic() - snapshot["time"] < 25
+            servers = snapshot["servers"] if fresh else []
+            pending = fresh and snapshot.get("discovery_pending", False)
         except (OSError, KeyError, ValueError):
             servers = []
         visible = {server["id"]: server for server in servers if server.get("authentication")}
@@ -81,6 +83,8 @@ class AuthenticationWidget(SettingsWidget):
             idle = entry.get_sensitive()
             save.set_sensitive(idle and bool(entry.get_text().strip()))
             remove.set_sensitive(idle and bool(server.get("has_token") or server["status"] == "keyring-locked"))
+        self._empty_notice.set_text("Looking for inference servers…" if pending else
+                                    "No protected inference servers detected.")
         self._empty_notice.set_visible(not self._endpoint_rows)
         return GLib.SOURCE_CONTINUE
 
