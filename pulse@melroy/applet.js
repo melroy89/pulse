@@ -22,7 +22,7 @@ const PANEL_WIDTH_SAMPLES = {
     gpu: '888%', gpuPower: '888\u202fW',
     disk: '↑888 ↓888\u202fMiB/s',
     network: '↓888 ↑888\u202fMb/s',
-    memory: '888%', inference: '888.8\u202ftok/s',
+    memory: '888%', inference: '888.8\u202ft/s',
 };
 
 const POPUP_SETTINGS = [
@@ -114,13 +114,13 @@ function panelInferenceRate(tokens) {
     if (!Number.isFinite(tokens))
         return null;
     if (tokens < 999.95)
-        return panelMeasure(tokens, 'tok/s', 1, 5);
+        return panelMeasure(tokens, 't/s', 1, 5);
     if (tokens < 999500) {
         const rate = tokens / 1000;
-        return panelMeasure(rate, 'ktok/s', rate < 99.95 ? 1 : 0, 0);
+        return panelMeasure(rate, 'kt/s', rate < 99.95 ? 1 : 0, 0);
     }
     const rate = tokens / 1000000;
-    return panelMeasure(rate, 'Mtok/s', rate < 9.95 ? 1 : 0, 0);
+    return panelMeasure(rate, 'Mt/s', rate < 9.95 ? 1 : 0, 0);
 }
 
 function panelTransfer(first, second, arrows, units, factor) {
