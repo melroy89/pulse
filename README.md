@@ -1,39 +1,38 @@
 # Pulse
 
-A Cinnamon 6.8 panel applet for live CPU, GPU, disk, network, memory and local inference activity. Click the panel to see readings and up to one minute of history by default. Use **Configure → Panel** to choose panel readings and the optional popup sections independently. All hardware readings and inference throughput are enabled initially. The panel entry is text-only by default. Enable **Show the icon in the panel** to add the icon. When there are no selected readings to display, the text-only entry shows **Pulse** so the dashboard stays accessible.
+**See what your computer is doing, right from the Linux Mint panel.**
 
-| Source                           | Readings                                                                              |
-| -------------------------------- | ------------------------------------------------------------------------------------- |
-| Linux CPU and hwmon              | CPU utilisation, temperature, and AMD socket power when exposed                       |
-| AMDGPU sysfs                     | Utilisation, VRAM in use, power and hotspot temperature                               |
-| NVIDIA driver with `nvidia-smi`  | Utilisation, VRAM in use, power and GPU temperature when exposed                      |
-| Linux block statistics and hwmon | Per-device read (↑) and write (↓) throughput, busy time, and temperature when exposed |
-| Physical network interfaces      | Receive and transmit rates, link speed and status, drops and errors                   |
-| Linux memory and pressure        | RAM usage relative to capacity, with separate 10-second memory pressure, swap and zram readings                |
-| Linux hwmon, PCIe and EDAC       | Cooling sensors, negotiated link speed and width, and memory error counts             |
-| Local inference endpoints        | Request activity and generation throughput when exposed                               |
+Is a download still running? Is a game pushing the graphics card? Is your local AI model still generating? Pulse puts live readings in your Cinnamon panel. Click them to open a dashboard with recent graphs and a closer look at each device.
 
-## Try it
+![Pulse on the Cinnamon panel, with compact readings for CPU, GPU, disks, network, RAM, and AI speed](docs/pulse-panel.png)
 
-Requires Cinnamon 6.8 and Python 3. Authentication also uses the desktop Secret Service and the Python libsecret bindings (`gir1.2-secret-1` on Linux Mint). From this checkout:
+![Pulse dashboard in simulated mode, showing live-style graphs for CPU, GPU, disks, network, memory, and local AI generation](docs/pulse-preview.png)
 
-```sh
-mkdir -p ~/.local/share/cinnamon/applets
-ln -s "$PWD/pulse@melroy" ~/.local/share/cinnamon/applets/pulse@melroy
-```
+## What you can see
 
-Open Cinnamon's **Applets** settings, select **Pulse** and add it to the panel. Enable **Use simulated readings** in the applet settings to preview a repeating sequence of idle periods, disk and network transfers, and model generation. The panel and popup identify simulated data.
+- **CPU and graphics** show load, temperatures, and power where your hardware reports them.
+- **Disks and network** show live transfer speeds so you can see what’s busy.
+- **Memory** shows how much RAM you’re using and whether the system is waiting for memory.
+- **Local AI** shows how fast a supported model is generating. Pulse can find local servers such as Unsloth Studio and llama.cpp automatically.
 
-Open **Hardware details** in the popup for live cooling readings, negotiated PCIe links, ECC counters and I/O pressure where available. The popup lists connected physical interfaces, and the panel combines their rates.
+Choose which readings appear in the panel and which sections appear when you click it. Right-click **Pulse** and choose **Configure**. To see the graphs in action, go to **Updates → Use simulated readings**.
 
-In **Configure**, use **Updates** to choose a refresh interval from 1 to 10 seconds, a history window from 30 seconds to 2 minutes, or simulated readings.
+## Install on Linux Mint
 
-In **Inference**, the default **Automatic** mode discovers local inference listeners using `ss`, process names, and common inference ports. **Manual port** pins the probe to that endpoint. **Off** stops inference polling. llama.cpp can supply generation throughput through `/slots` or `/metrics`, vLLM through `/metrics`, and SGLang through `/v1/loads`. The applet shows each discovered inference service in the popup and sums available throughput in the panel. A detected Unsloth Studio and its verified llama.cpp child appear as one Studio entry. The applet prefers the Studio endpoint and falls back to the managed child when Studio telemetry is unavailable. Standalone llama.cpp servers appear separately. Ollama and Unsloth Studio can be listed when their live throughput is unavailable. The applet only polls local endpoints.
+You’ll need the **Cinnamon edition with Cinnamon 6.8**.
 
-### Authenticated telemetry
+1. Download and extract this project. Find the folder named `pulse@melroy` inside it.
+2. In the file manager, press **Ctrl+L**, enter `~/.local/share/cinnamon/applets/`, and copy the whole `pulse@melroy` folder there. If the `applets` folder is missing, create it inside `~/.local/share/cinnamon/`.
+3. Right-click the desktop panel and choose **Applets**. Select **Pulse** and click **+** to add it.
 
-Under **Configure → Inference → Authentication**, find the detected server and paste its bearer token into the masked field. Choose **Save**, or **Remove** to forget a saved token. Only servers that need a user-supplied token appear here. Automatic discovery can use the private key generated by a local Unsloth Studio for its verified llama.cpp child, even when Studio changes the backend port. Tokens are saved in the desktop keyring through Secret Service and used only for the matching loopback endpoint. If a launcher restarts its backend on a different port, save the token for the new endpoint.
+<details>
+<summary>Technical details</summary>
 
-llama.cpp can protect both `/slots` and `/metrics`. vLLM's built-in API key leaves `/metrics` public, so credentials there are only useful when another layer protects the endpoint. SGLang supports authenticated polling of `/v1/loads` and can fall back to decode counters in `/metrics` when available. Authenticating with a studio frontend exposes only the telemetry that frontend provides.
+- The Python collector reads Linux hardware counters for CPU, memory, disks, and physical network interfaces. GPU readings come from the AMD driver or `nvidia-smi`, when available.
+- Memory usage is based on available RAM. Memory pressure measures time spent waiting for memory over the last 10 seconds. **Hardware details** can also show fans, cooling sensors, PCIe links, ECC counts, and I/O pressure.
+- Local inference telemetry comes from supported endpoints for llama.cpp, Unsloth Studio, vLLM, and SGLang. If a server requires a token, use **Configure → Inference → Authentication**. Tokens are stored in the desktop keyring through Secret Service (`gir1.2-secret-1` on Linux Mint).
+- The applet supports Cinnamon on X11 and Wayland. Readings vary by hardware and driver.
 
-The native Cinnamon menu and collector use the same code on X11 and Wayland. The collector runs asynchronously with user permissions and reads system counters. Optional readings appear when the device or inference server exposes them.
+See [the collectors](pulse@melroy/) for the source.
+
+</details>
