@@ -422,7 +422,7 @@ class ReadingRow extends PopupMenu.PopupBaseMenuItem {
             for (const point of rest)
                 cr.lineTo(...point);
             cr.setSourceRGBA(...rgb, 0.82);
-            cr.setLineWidth(1.5);
+            cr.setLineWidth(1.5 * global.ui_scale);
             cr.stroke();
         }
         const latest = segments.at(-1).at(-1);
