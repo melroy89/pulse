@@ -2,26 +2,26 @@
 
 **See what your computer is doing, right from the Linux Mint panel.**
 
-Is a download still running? Is a game pushing the graphics card? Is your local AI model still generating? Pulse puts live readings in your Cinnamon panel. Click them to open a dashboard with recent graphs and a closer look at each device.
+Pulse puts live readings in your Cinnamon panel. Click on the panel to show more details and graphs.
 
-![Pulse on the Cinnamon panel, with compact readings for CPU, GPU, disks, network, RAM, and AI speed](docs/pulse-panel.png)
+![Pulse on the Cinnamon panel, with compact readings for CPU, GPU, disks, network, RAM, and AI inference](docs/pulse-panel.png)
 
-![Pulse dashboard in simulated mode, showing live-style graphs for CPU, GPU, disks, network, memory, and local AI generation](docs/pulse-preview.png)
+![Pulse dashboard, showing live-style graphs for CPU, GPU, disks, network, memory, and local AI generation](docs/pulse-preview.png)
 
-## What you can see
+## Features
 
-- **CPU and graphics** show load, temperatures, and power where your hardware reports them.
-- **Disks and network** show live transfer speeds so you can see what’s busy.
-- **Memory** shows how much RAM you’re using and whether the system is waiting for memory.
-- **Local AI** shows how fast a supported model is generating. Pulse can find local servers such as Unsloth Studio and llama.cpp automatically.
+- **CPU and graphics** show load, temperatures, and power
+- **Disks and network** show live transfer speeds
+- **Memory** shows RAM usage and pressure
+- **Local AI** shows how fast your model generates
 
-Choose which readings appear in the panel and which sections appear when you click it. Right-click **Pulse** and choose **Configure**. To see the graphs in action, go to **Updates → Use simulated readings**.
+Right-click **Pulse → Configure** to choose what you see.
 
 ## Install on Linux Mint
 
-You’ll need the **Cinnamon edition with Cinnamon 6.8**.
+You’ll need the **Cinnamon edition with Cinnamon 6.4 or newer**.
 
-1. Download and extract this project. Find the folder named `pulse@melroy` inside it.
+1. [Download Pulse](https://github.com/melroy89/pulse/archive/refs/heads/main.zip) and extract the ZIP. Find the folder named `pulse@melroy` inside it.
 2. In the file manager, press **Ctrl+L**, enter `~/.local/share/cinnamon/applets/`, and copy the whole `pulse@melroy` folder there. If the `applets` folder is missing, create it inside `~/.local/share/cinnamon/`.
 3. Right-click the desktop panel and choose **Applets**. Select **Pulse** and click **+** to add it.
 
