@@ -32,3 +32,5 @@
 .pulse-chart-gpu { color: #df896c; }
 .pulse-chart-disk { color: #56ae91; }
 .pulse-chart-inference { color: #af8cdb; }
+.pulse-chart-network { color: #43b8bc; }
+.pulse-chart-memory { color: #c9ab5d; }

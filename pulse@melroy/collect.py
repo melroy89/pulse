@@ -11,7 +11,10 @@ import subprocess
 import sys
 import tempfile
 import time
+from diagnostics import amd_gpu_name, diagnostics_sample
 from inference import discover
+from memory import memory_sample
+from network import network_samples
 
 
 def read(path):
@@ -64,7 +67,7 @@ def amd_gpus():
                     break
         yield {
             "id": device.resolve().name,
-            "name": "AMD Radeon",
+            "name": amd_gpu_name(device),
             "busy": sensor(device / "gpu_busy_percent"),
             "vram": sensor(device / "mem_info_vram_used", 1024**3),
             "watts": sensor(monitor / "power1_average", 1_000_000) if monitor else None,
@@ -128,7 +131,8 @@ def snapshot(port):
         disks = list(disk_samples())
         return {
             "time": timestamp, "cpu": cpu, "gpus": amd + nvidia.result(),
-            "disks": disks, "inference": inference.result(),
+            "disks": disks, "network": network_samples(), "memory": memory_sample(),
+            "diagnostics": diagnostics_sample(), "inference": inference.result(),
         }
 
 

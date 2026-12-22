@@ -5,11 +5,29 @@ const { Clutter, Gio, GLib, Pango, St } = imports.gi;
 
 const READING_WIDTH = 84;
 const CHART_WIDTH = 148;
+const GIB = 1024 ** 3;
+const MIB = 1024 ** 2;
+const PCIE_SPEEDS = [2.5, 5, 8, 16, 32, 64, 128];
 const PANEL_GROUPS = [
     { label: 'CPU', symbol: 'cpu', metrics: { 'panel-cpu': 'cpu', 'panel-cpu-power': 'cpuPower' } },
     { label: 'GPU', symbol: 'gpu', metrics: { 'panel-gpu': 'gpu', 'panel-gpu-power': 'gpuPower' } },
-    { metrics: { 'panel-disk': 'disk' } },
+    { label: 'Disk', symbol: 'disk', metrics: { 'panel-disk': 'disk' } },
+    { label: 'Network', symbol: 'network', metrics: { 'panel-network': 'network' } },
+    { label: 'RAM', symbol: 'memory', metrics: { 'panel-memory': 'memory' } },
     { metrics: { 'panel-inference': 'inference' } },
+];
+
+const PANEL_WIDTH_SAMPLES = {
+    cpu: '888%', cpuPower: '888\u202fW',
+    gpu: '888%', gpuPower: '888\u202fW',
+    disk: '↑8888 ↓8888\u202fMiB/s',
+    network: '↓8888 ↑8888\u202fMb/s',
+    memory: '888%', inference: '888.8\u202ftok/s',
+};
+
+const POPUP_SETTINGS = [
+    'popup-cpu', 'popup-gpu', 'popup-disks', 'popup-network', 'popup-memory',
+    'popup-inference', 'popup-cooling', 'popup-pcie', 'popup-health',
 ];
 
 function panelSymbol(kind) {
@@ -37,6 +55,33 @@ function panelSymbol(kind) {
                 cr.moveTo(9.5, pin);
                 cr.lineTo(11.5, pin);
             }
+        } else if (kind === 'disk') {
+            cr.moveTo(2.5, 3.5);
+            cr.curveTo(2.5, 1, 10.5, 1, 10.5, 3.5);
+            cr.curveTo(10.5, 6, 2.5, 6, 2.5, 3.5);
+            cr.lineTo(2.5, 9.5);
+            cr.curveTo(2.5, 12, 10.5, 12, 10.5, 9.5);
+            cr.lineTo(10.5, 3.5);
+            cr.moveTo(2.5, 6.5);
+            cr.curveTo(2.5, 9, 10.5, 9, 10.5, 6.5);
+        } else if (kind === 'network') {
+            cr.rectangle(4.5, 1.5, 4, 3);
+            cr.rectangle(0.5, 8.5, 4, 3);
+            cr.rectangle(8.5, 8.5, 4, 3);
+            cr.moveTo(6.5, 4.5);
+            cr.lineTo(6.5, 6.5);
+            cr.moveTo(2.5, 8.5);
+            cr.lineTo(2.5, 6.5);
+            cr.lineTo(10.5, 6.5);
+            cr.lineTo(10.5, 8.5);
+        } else if (kind === 'memory') {
+            cr.rectangle(1.5, 3.5, 10, 5);
+            for (const pin of [3.5, 5.5, 7.5, 9.5]) {
+                cr.moveTo(pin, 8.5);
+                cr.lineTo(pin, 10.5);
+            }
+            cr.moveTo(4, 6);
+            cr.lineTo(9, 6);
         } else {
             cr.rectangle(2.5, 3.5, 9, 6);
             cr.moveTo(1.5, 2.5);
@@ -65,6 +110,15 @@ function panelMeasure(value, unit, decimals, width) {
     return `${digits}${separator}${unit}`;
 }
 
+function panelTransfer(first, second, arrows, unit) {
+    if (!Number.isFinite(first) || !Number.isFinite(second))
+        return null;
+    // Fit each rate into four characters without rounding away light traffic.
+    const values = [first, second].map(value => value < 99.95 ? value.toFixed(1)
+        : value < 9999.5 ? value.toFixed(0) : `${(value / 1000).toFixed(0)}k`);
+    return `${arrows[0]}${values[0]} ${arrows[1]}${values[1]}\u202f${unit}`;
+}
+
 function chartCeiling(history, current, minimum) {
     const peak = Math.max(0, ...history.filter(Number.isFinite));
     const needed = Math.max(minimum, peak * 1.15);
@@ -80,22 +134,85 @@ function difference(current, previous) {
         ? current - previous : null;
 }
 
-function demoSnapshot() {
-    const time = GLib.get_monotonic_time() / 1000000;
-    const wave = (Math.sin(time / 4) + 1) / 2;
+function directionalReading(value, arrow, action, unit) {
+    const reading = measure(value, unit, 1);
+    return reading && { text: `${arrow} ${reading}`, accessibleName: `${action} ${reading}` };
+}
+
+function pcieLink(speed, width) {
+    if (!Number.isFinite(speed) || !Number.isFinite(width))
+        return null;
+    const generation = PCIE_SPEEDS.indexOf(speed) + 1;
+    return generation ? `Gen ${generation} ×${width}` : `${speed} GT/s ×${width}`;
+}
+
+function demoSnapshot(time, elapsed) {
+    // Eight six-second phases exercise idle, transfers, and inference without
+    // locking every metric to the same waveform.
+    const phase = (elapsed / 6) % 8;
+    const index = Math.floor(phase);
+    const fraction = phase - index;
+    const blend = fraction * fraction * (3 - 2 * fraction);
+    const reading = (...values) => values[index] + (values[(index + 1) % values.length] - values[index]) * blend;
+    const throughput = reading(0, 0, 0, 18, 106, 28, 0, 0);
     return {
         time,
-        cpu: { busy: 20 + 45 * wave, watts: 80 + 65 * wave, temperature: 42 + 19 * wave },
-        gpus: [{ id: 'demo-gpu', name: 'AMD Radeon', busy: 15 + 75 * wave,
-            watts: 40 + 140 * wave, vram: 14.2, hotspot: 48 + 28 * wave }],
+        cpu: {
+            busy: reading(1, 38, 89, 46, 22, 68, 11, 3),
+            watts: reading(77, 132, 275, 181, 109, 217, 96, 81),
+            temperature: reading(38, 51, 72, 67, 55, 66, 49, 41),
+        },
+        gpus: [{
+            id: 'demo-gpu', name: 'AMD Radeon RX 7900 XTX',
+            busy: reading(2, 4, 25, 72, 96, 63, 12, 3),
+            watts: reading(39, 43, 107, 235, 321, 206, 63, 40),
+            vram: reading(2.1, 2.8, 8.3, 19.8, 22.1, 18.7, 8.2, 2.9),
+            hotspot: reading(47, 49, 62, 78, 91, 83, 60, 49),
+        }],
         disks: [
-            { id: 'demo1', name: 'Crucial T705', readRate: 540 * wave, writeRate: 22,
-                busy: 70 * wave, temperature: 47 },
-            { id: 'demo2', name: 'Crucial T500', readRate: 8, writeRate: 60 * wave,
-                busy: 22 * wave, temperature: 39 },
+            { id: 'demo1', name: 'Crucial T705',
+                readRate: reading(0, 14, 1820, 3250, 33, 210, 4, 0),
+                writeRate: reading(0, 760, 115, 82, 4, 1150, 28, 0),
+                busy: reading(0, 38, 75, 96, 7, 58, 9, 0),
+                temperature: reading(35, 38, 48, 57, 48, 52, 43, 36) },
+            { id: 'demo2', name: 'Crucial T500',
+                readRate: reading(0, 122, 940, 12, 4, 720, 48, 0),
+                writeRate: reading(0, 9, 482, 24, 0, 640, 176, 0),
+                busy: reading(0, 16, 68, 8, 1, 79, 24, 0),
+                temperature: reading(32, 34, 41, 43, 38, 49, 40, 35) },
         ],
+        network: [
+            { id: 'demo-ethernet', name: 'Ethernet', status: 'up', speed_mbps: 2500,
+                receiveRate: reading(0.1, 1480, 350, 8, 1.2, 26, 142, 0.2),
+                transmitRate: reading(0, 32, 14, 6, 0.8, 710, 65, 0.1),
+                rx_dropped: Math.floor(elapsed / 24), tx_dropped: 0, rx_errors: 0, tx_errors: 0 },
+        ],
+        memory: {
+            total: 128 * GIB, available: reading(111, 101, 81, 49, 33, 25, 72, 105) * GIB,
+            swap_used: reading(0, 0, 0.2, 1.4, 2.8, 3.4, 1.1, 0.1) * GIB,
+            zram_used: reading(0, 0, 58, 420, 890, 1120, 330, 29) * MIB,
+            pressure: reading(0, 0, 0.08, 0.6, 2.8, 5.4, 0.3, 0),
+            io_pressure: reading(0, 0.2, 1.2, 4.6, 0.1, 2.3, 0.5, 0),
+            ecc_corrected: 0, ecc_uncorrected: 0,
+        },
+        diagnostics: {
+            cooling: [
+                { id: 'cpu-chiplet', name: 'Hottest CPU chiplet',
+                    value: reading(33, 43, 67, 62, 51, 62, 46, 36), unit: '°C' },
+                { id: 'gpu-memory', name: 'Radeon memory',
+                    value: reading(44, 46, 53, 65, 78, 72, 58, 47), unit: '°C' },
+                { id: 'gpu-fan', name: 'Radeon fan',
+                    value: reading(0, 0, 600, 1230, 1910, 1570, 780, 0), unit: 'RPM' },
+            ],
+            pcie: [
+                { id: 'demo-gpu', name: 'AMD Radeon RX 7900 XTX', speed_gt: 16, width: 16,
+                    max_speed_gt: 16, max_width: 16 },
+                { id: 'demo1', name: 'Crucial T705', speed_gt: 32, width: 4, max_speed_gt: 32, max_width: 4 },
+                { id: 'demo2', name: 'Crucial T500', speed_gt: 16, width: 4, max_speed_gt: 16, max_width: 4 },
+            ],
+        },
         inference: [{ id: 'demo', engine: 'Inference', status: 'online',
-            active: 1, throughput: 34 + 14 * wave }],
+            active: throughput >= 0.1 ? 1 : 0, throughput }],
     };
 }
 
@@ -237,7 +354,8 @@ class Pulse extends Applet.TextIconApplet {
                 box.add_child(panelSymbol(symbol));
             box.add_child(value);
             this.panelContent.add_child(box);
-            return { box, label, value, metrics };
+            value.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+            return { box, label, value, metrics, widthKey: null };
         });
         this._layoutBin.set_child(this.panelContent);
         this.actor.set_label_actor(this.panelContent);
@@ -245,16 +363,44 @@ class Pulse extends Applet.TextIconApplet {
         this.menuManager = new PopupMenu.PopupMenuManager(this);
         this.menu = new Applet.AppletPopupMenu(this, orientation);
         this.menuManager.addMenu(this.menu);
+        const container = new PopupMenu.PopupMenuSection();
+        const scroll = new St.ScrollView({
+            hscrollbar_policy: St.PolicyType.NEVER,
+            vscrollbar_policy: St.PolicyType.AUTOMATIC,
+            overlay_scrollbars: true,
+            reactive: true,
+        });
+        scroll.set_style('max-height: 540px;');
+        scroll.add_actor(container.box);
+        scroll._delegate = container;
+        container.actor = scroll;
+        const scrollbar = scroll.get_vscroll_bar();
+        scrollbar.connect('scroll-start', () => { this.menu.passEvents = true; });
+        scrollbar.connect('scroll-stop', () => { this.menu.passEvents = false; });
+        this.menu.addMenuItem(container);
+
         this.section = new PopupMenu.PopupMenuSection();
-        this.menu.addMenuItem(this.section);
+        container.addMenuItem(this.section);
+        this.diagnosticsMenu = new PopupMenu.PopupSubMenuMenuItem('Hardware details');
+        // Let the outer scroll view handle the wheel over the expanded submenu.
+        this.diagnosticsMenu.menu.actor.set_mouse_scrolling(false);
+        container.addMenuItem(this.diagnosticsMenu);
+        this.diagnosticsMenu.actor.hide();
         this.rows = new Map();
+        this.diagnosticRows = new Map();
         this.history = new Map();
         this.updateRows([{ id: 'status', title: 'Collecting readings…' }]);
         this.previous = null;
         this.process = null;
         this.collector = GLib.build_filenamev([metadata.path, 'collect.py']);
         this.settings = new Settings.AppletSettings(this, metadata.uuid, instanceId);
-        this.settings.bind('demo', 'demo', () => this.reset());
+        this.demoStarted = null;
+        this.availablePanelMetrics = new Set();
+        this.settings.bind('demo', 'demo', () => {
+            this.demoStarted = null;
+            this.availablePanelMetrics.clear();
+            this.reset();
+        });
         const oldPort = this.settings.getValue('inference-port');
         if (oldPort > 0) {
             this.settings.setValue('manual-port', oldPort);
@@ -271,6 +417,8 @@ class Pulse extends Applet.TextIconApplet {
             for (const key of Object.keys(metrics))
                 this.settings.bind(key, key, () => this.updatePanelLabel());
         }
+        for (const key of POPUP_SETTINGS)
+            this.settings.bind(key, key, () => this.sample());
         this.updatePanelIcon();
     }
 
@@ -327,7 +475,9 @@ class Pulse extends Applet.TextIconApplet {
 
     sample() {
         if (this.demo) {
-            const sample = demoSnapshot();
+            const now = GLib.get_monotonic_time() / 1000000;
+            this.demoStarted ??= now;
+            const sample = demoSnapshot(now, now - this.demoStarted);
             if (this.inferenceMode === 'off')
                 sample.inference = [];
             this.present(sample);
@@ -390,14 +540,36 @@ class Pulse extends Applet.TextIconApplet {
 
     updatePanelLabel() {
         const labels = this.demo ? ['Demo'] : [];
-        for (const { box, label, value, metrics } of this.panelGroups) {
-            const values = Object.entries(metrics)
-                .filter(([key, metric]) => this[key] && this.panelReadings[metric])
-                .map(([, metric]) => this.panelReadings[metric]);
-            box.visible = values.length > 0;
+        for (const [metric, reading] of Object.entries(this.panelReadings)) {
+            if (reading)
+                this.availablePanelMetrics.add(metric);
+        }
+
+        for (const group of this.panelGroups) {
+            const { box, label, value, metrics } = group;
+            const visible = Object.entries(metrics)
+                .filter(([key, metric]) => this[key] && this.availablePanelMetrics.has(metric)
+                    && (metric !== 'inference' || this.inferenceMode !== 'off'))
+                .map(([, metric]) => metric);
+            box.visible = visible.length > 0;
+            if (!visible.length)
+                continue;
+
+            const node = value.get_theme_node();
+            const sample = visible.map(metric => PANEL_WIDTH_SAMPLES[metric]).join(' ');
+            const widthKey = `${node.get_font().to_string()}:${global.ui_scale}:${sample}`;
+            if (group.widthKey !== widthKey) {
+                // Measure a numeric reference off-screen. Updating the live label
+                // for this could reuse a preferred width cached for another value.
+                const layout = value.clutter_text.get_layout().copy();
+                layout.set_width(-1);
+                layout.set_text(sample, -1);
+                value.set_width(Math.ceil(layout.get_pixel_size()[0] + node.get_horizontal_padding()));
+                group.widthKey = widthKey;
+            }
+            const values = visible.map(metric => this.panelReadings[metric] ?? '—');
             value.set_text(values.join(' '));
-            if (values.length)
-                labels.push([label, ...values].filter(Boolean).join(' '));
+            labels.push([label, ...values].filter(Boolean).join(' '));
         }
 
         // A text-only applet needs a visible click target even with no readings.
@@ -417,6 +589,7 @@ class Pulse extends Applet.TextIconApplet {
         this.panelReadings = {};
         this.updatePanelLabel();
         this.updateRows([{ id: 'status', title: 'Telemetry unavailable' }]);
+        this.updateDiagnostics(null, null);
     }
 
     present(sample) {
@@ -426,7 +599,7 @@ class Pulse extends Applet.TextIconApplet {
             const delta = difference(current, before);
             return elapsed > 0 && delta !== null ? delta / elapsed / scale : null;
         };
-        const { cpu, gpus, disks, inference } = sample;
+        const { cpu, gpus, disks, inference, memory } = sample;
         const total = difference(cpu.total, previous?.cpu.total);
         const idle = difference(cpu.idle, previous?.cpu.idle);
         const cpuBusy = cpu.busy ?? (total > 0 && idle !== null && idle <= total
@@ -475,17 +648,21 @@ class Pulse extends Applet.TextIconApplet {
         };
         if (this.demo)
             rows.push({ id: 'demo', title: 'Demo mode', details: 'Simulated readings' });
-        add('cpu', 'CPU', [measure(cpuBusy, '%'), measure(cpu.watts, 'W'),
-            measure(cpu.temperature, '°C', 1)], cpuBusy,
-        { kind: 'cpu', label: 'Load', ceiling: 100, unit: '%' });
-        for (const gpu of gpus) {
-            add(gpu.id, gpu.name, [measure(gpu.busy, '%'), measure(gpu.watts, 'W'),
-                measure(gpu.hotspot, '°C hot') ?? measure(gpu.temperature, '°C'),
-                measure(gpu.vram, 'GiB VRAM', 1)], gpu.busy,
-            { kind: 'gpu', label: 'Load', ceiling: 100, unit: '%' });
+        if (this['popup-cpu']) {
+            add('cpu', 'CPU', [measure(cpuBusy, '%'), measure(cpu.watts, 'W'),
+                measure(cpu.temperature, '°C', 1)], cpuBusy,
+            { kind: 'cpu', label: 'Load', ceiling: 100, unit: '%' });
         }
-        if (!gpus.length)
-            rows.push({ id: 'gpu', title: 'GPU', details: 'Telemetry unavailable' });
+        if (this['popup-gpu']) {
+            for (const gpu of gpus) {
+                add(gpu.id, gpu.name, [measure(gpu.busy, '%'), measure(gpu.watts, 'W'),
+                    measure(gpu.hotspot, '°C hot') ?? measure(gpu.temperature, '°C'),
+                    measure(gpu.vram, 'GiB VRAM', 1)], gpu.busy,
+                { kind: 'gpu', label: 'Load', ceiling: 100, unit: '%' });
+            }
+            if (!gpus.length)
+                rows.push({ id: 'gpu', title: 'GPU', details: 'Telemetry unavailable' });
+        }
 
         const oldDisks = new Map(previous?.disks.map(disk => [disk.id, disk]));
         let totalRead = null;
@@ -501,63 +678,162 @@ class Pulse extends Applet.TextIconApplet {
             const busy = disk.busy ?? rate(disk.busy_ms, old?.busy_ms, 10);
             const utilisation = busy === null ? null : Math.min(busy, 100);
             const throughput = read !== null && write !== null ? read + write : null;
-            const readLabel = measure(read, 'MiB/s', 1);
-            const writeLabel = measure(write, 'MiB/s', 1);
-            add(disk.id, disk.name, [
-                readLabel && { text: `↑ ${readLabel}`, accessibleName: `Read ${readLabel}` },
-                writeLabel && { text: `↓ ${writeLabel}`, accessibleName: `Write ${writeLabel}` },
-                measure(utilisation, '% busy'),
-                measure(disk.temperature, '°C')], throughput,
-            { kind: 'disk', label: 'Read + write', ceiling: 10, unit: 'MiB/s', adaptive: true });
+            if (this['popup-disks']) {
+                add(disk.id, disk.name, [
+                    directionalReading(read, '↑', 'Read', 'MiB/s'),
+                    directionalReading(write, '↓', 'Write', 'MiB/s'),
+                    measure(utilisation, '% busy'),
+                    measure(disk.temperature, '°C')], throughput,
+                { kind: 'disk', label: 'Read + write', ceiling: 10, unit: 'MiB/s', adaptive: true });
+            }
         }
-        if (!disks.length)
+        if (this['popup-disks'] && !disks.length)
             rows.push({ id: 'disks', title: 'Disks', details: 'Telemetry unavailable' });
 
-        if (!servers.length && this.inferenceMode !== 'off') {
-            rows.push({ id: 'inference', title: 'Inference', details: this.inferenceMode === 'manual'
-                ? 'Configured endpoint unavailable' : 'No local inference server detected' });
+        this.appendNetwork(sample.network ?? [], previous?.network ?? [], rate, add);
+        this.appendMemory(memory, add);
+
+        if (this['popup-inference'] && this.inferenceMode !== 'off') {
+            if (!servers.length) {
+                rows.push({ id: 'inference', title: 'Inference', details: this.inferenceMode === 'manual'
+                    ? 'Configured endpoint unavailable' : 'No local inference server detected' });
+            }
+            for (const server of servers) {
+                const status = {
+                    auth: 'Add a bearer token in Configure → Inference',
+                    'keyring-locked': 'Desktop keyring is locked',
+                    'keyring-unavailable': 'Desktop keyring unavailable',
+                    'token-rejected': 'Server rejected the bearer token',
+                    'no-metrics': 'Throughput metrics unavailable',
+                    online: server.active === 0 ? 'Idle'
+                        : server.active > 0 ? 'Processing' : 'Connected',
+                };
+                const title = server.model ? `${server.engine} · ${server.model}`
+                    : servers.length > 1 ? `${server.engine} · :${server.port}` : server.engine;
+                add(`inference-${server.id}`, title, [server.tokens > 0 ? measure(server.tokens, 'tok/s', 1) : null],
+                    server.tokens ?? (server.active === 0 ? 0 : null),
+                    { kind: 'inference', label: 'Generation', ceiling: 20, unit: 'tok/s', adaptive: true },
+                    status[server.status]);
+            }
         }
-        for (const server of servers) {
-            const status = {
-                auth: 'Add a bearer token in Configure → Inference',
-                'keyring-locked': 'Desktop keyring is locked',
-                'keyring-unavailable': 'Desktop keyring unavailable',
-                'token-rejected': 'Server rejected the bearer token',
-                'no-metrics': 'Throughput metrics unavailable',
-                online: server.active === 0 ? 'Idle'
-                    : server.active > 0 ? 'Processing' : 'Connected',
-            };
-            const title = server.model ? `${server.engine} · ${server.model}`
-                : servers.length > 1 ? `${server.engine} · :${server.port}` : server.engine;
-            add(`inference-${server.id}`, title, [server.tokens > 0 ? measure(server.tokens, 'tok/s', 1) : null],
-                server.tokens ?? (server.active === 0 ? 0 : null),
-                { kind: 'inference', label: 'Generation', ceiling: 20, unit: 'tok/s', adaptive: true },
-                status[server.status]);
-        }
-        this.panelReadings.disk = totalRead === null ? null
-            : `↑${panelMeasure(totalRead, '', 1, 6)} ↓${panelMeasure(totalWrite, 'MiB/s', 1, 6)}`;
+        this.panelReadings.disk = panelTransfer(totalRead, totalWrite, '↑↓', 'MiB/s');
         this.updatePanelLabel();
+        this.updateDiagnostics(sample.diagnostics, memory);
+        if (!rows.length && !this.diagnosticsMenu.actor.visible)
+            rows.push({ id: 'empty', title: 'No popup sections visible', details: 'Choose sections in Configure → Panel' });
         this.updateRows(rows);
         this.previous = sample;
     }
 
+    appendNetwork(interfaces, previous, rate, add) {
+        const isActive = link => link.status === 'up' || link.status === 'unknown';
+        const oldInterfaces = new Map(previous.filter(isActive).map(link => [link.id, link]));
+        let totalReceive = null;
+        let totalTransmit = null;
+        for (const link of interfaces.filter(isActive)) {
+            const id = `network-${link.id}`;
+            const title = `Network · ${link.name}`;
+            const old = oldInterfaces.get(link.id);
+            const receive = link.receiveRate ?? rate(link.rx, old?.rx, 125000);
+            const transmit = link.transmitRate ?? rate(link.tx, old?.tx, 125000);
+            const throughput = receive !== null && transmit !== null ? receive + transmit : null;
+            if (throughput !== null) {
+                totalReceive = (totalReceive ?? 0) + receive;
+                totalTransmit = (totalTransmit ?? 0) + transmit;
+            }
+            const drops = [link.rx_dropped, link.tx_dropped].filter(Number.isFinite);
+            const errors = [link.rx_errors, link.tx_errors].filter(Number.isFinite);
+            const dropped = drops.length ? drops.reduce((sum, value) => sum + value, 0) : null;
+            const failed = errors.length ? errors.reduce((sum, value) => sum + value, 0) : null;
+            const counterText = [measure(dropped, 'drop'), measure(failed, 'err')].filter(Boolean).join(' · ');
+            const counterName = [measure(dropped, 'drops'), measure(failed, 'errors')].filter(Boolean).join(', ');
+            const linkSpeed = link.speed_mbps >= 1000
+                ? measure(link.speed_mbps / 1000, 'Gb/s link', link.speed_mbps % 1000 ? 1 : 0)
+                : measure(link.speed_mbps, 'Mb/s link');
+            if (this['popup-network']) {
+                add(id, title, [
+                    directionalReading(receive, '↓', 'Receive', 'Mb/s'),
+                    directionalReading(transmit, '↑', 'Transmit', 'Mb/s'),
+                    linkSpeed ?? (link.wireless ? 'Wi-Fi' : 'Link up'),
+                    counterText ? { text: counterText, accessibleName: counterName } : null,
+                ], throughput,
+                { kind: 'network', label: 'Receive + transmit', ceiling: 10, unit: 'Mb/s', adaptive: true });
+            }
+        }
+        this.panelReadings.network = panelTransfer(totalReceive, totalTransmit, '↓↑', 'Mb/s');
+    }
+
+    appendMemory(memory, add) {
+        if (!memory)
+            return;
+        const { available, total, swap_used: swap, zram_used: zram, pressure } = memory;
+        const usedPercent = total > 0 && available !== null
+            ? 100 * Math.max(0, Math.min(1, (total - available) / total)) : null;
+        this.panelReadings.memory = panelMeasure(usedPercent, '%', 0, 3);
+        if (!this['popup-memory'])
+            return;
+        const availableReading = measure(available === null ? null : available / GIB, 'GiB', 1);
+        const zramReading = zram !== null && zram < MIB
+            ? measure(zram / 1024, 'KiB zram') : measure(zram / MIB, 'MiB zram', 1);
+        add('memory', 'Available memory', [
+            availableReading && { text: availableReading, accessibleName: `${availableReading} RAM available` },
+            measure(swap === null ? null : swap / GIB, 'GiB swap', 1),
+            zram === null ? null : zramReading,
+            measure(pressure, '% stalled', 2),
+        ], pressure, { kind: 'memory', label: 'Memory pressure', ceiling: 1, unit: '%', adaptive: true });
+    }
+
+    updateDiagnostics(diagnostics, memory) {
+        const rows = [];
+        for (const sensor of this['popup-cooling'] ? diagnostics?.cooling ?? [] : []) {
+            rows.push({ id: `cooling-${sensor.id}`, title: sensor.name,
+                details: measure(sensor.value, sensor.unit, sensor.unit === '°C' ? 1 : 0) });
+        }
+        for (const link of this['popup-pcie'] ? diagnostics?.pcie ?? [] : []) {
+            const current = pcieLink(link.speed_gt, link.width);
+            const maximum = pcieLink(link.max_speed_gt, link.max_width);
+            if (current) {
+                rows.push({ id: `pcie-${link.id}`, title: `PCIe · ${link.name}`,
+                    details: maximum && maximum !== current ? `${current} · max ${maximum}` : current });
+            }
+        }
+        if (this['popup-health'] && (Number.isFinite(memory?.ecc_corrected)
+            || Number.isFinite(memory?.ecc_uncorrected))) {
+            rows.push({ id: 'memory-ecc', title: 'Memory errors',
+                details: [measure(memory.ecc_corrected, 'corrected'),
+                    measure(memory.ecc_uncorrected, 'uncorrected')].filter(Boolean).join(' · ') });
+        }
+        if (this['popup-health'] && Number.isFinite(memory?.io_pressure))
+            rows.push({ id: 'io-pressure', title: 'Disk I/O pressure',
+                details: measure(memory.io_pressure, '% stalled', 2) });
+
+        if (!rows.length && this.diagnosticsMenu.menu.isOpen)
+            this.diagnosticsMenu.menu.close(false);
+        this.diagnosticsMenu.actor.visible = rows.length > 0;
+        this.syncRows(this.diagnosticsMenu.menu, this.diagnosticRows, rows);
+    }
+
     updateRows(rows) {
+        this.syncRows(this.section, this.rows, rows);
+        for (const id of this.history.keys()) {
+            if (!this.rows.has(id))
+                this.history.delete(id);
+        }
+    }
+
+    syncRows(section, visible, rows) {
         const ids = rows.map(row => row.id);
-        if (ids.join() !== [...this.rows.keys()].join()) {
-            this.section.removeAll();
-            this.rows.clear();
+        if (ids.join() !== [...visible.keys()].join()) {
+            section.removeAll();
+            visible.clear();
             for (const id of ids) {
                 const row = new ReadingRow();
-                this.section.addMenuItem(row);
-                this.rows.set(id, row);
-            }
-            for (const id of this.history.keys()) {
-                if (!this.rows.has(id))
-                    this.history.delete(id);
+                section.addMenuItem(row);
+                visible.set(id, row);
             }
         }
         for (const row of rows)
-            this.rows.get(row.id).update(row);
+            visible.get(row.id).update(row);
     }
 }
 

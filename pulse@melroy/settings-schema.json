@@ -11,7 +11,8 @@
             "title": "Panel",
             "sections": [
                 "appearance",
-                "hardware"
+                "hardware",
+                "popup-sections"
             ]
         },
         "updates-page": {
@@ -40,13 +41,16 @@
         },
         "hardware": {
             "type": "section",
-            "title": "Hardware readings",
+            "title": "Panel readings",
             "keys": [
                 "panel-cpu",
                 "panel-cpu-power",
                 "panel-gpu",
                 "panel-gpu-power",
-                "panel-disk"
+                "panel-disk",
+                "panel-network",
+                "panel-memory",
+                "panel-inference"
             ]
         },
         "sampling": {
@@ -85,6 +89,21 @@
             "keys": [
                 "inference-authentication"
             ]
+        },
+        "popup-sections": {
+            "type": "section",
+            "title": "Popup sections",
+            "keys": [
+                "popup-cpu",
+                "popup-gpu",
+                "popup-disks",
+                "popup-network",
+                "popup-memory",
+                "popup-inference",
+                "popup-cooling",
+                "popup-pcie",
+                "popup-health"
+            ]
         }
     },
     "panel-icon": {
@@ -115,12 +134,14 @@
     "panel-disk": {
         "type": "switch",
         "default": true,
-        "description": "Combined disk read and write rates"
+        "description": "Disk activity",
+        "tooltip": "Combined read and write rates across drives"
     },
     "panel-inference": {
         "type": "switch",
         "default": true,
-        "description": "Show generation speed in the panel"
+        "description": "Inference speed",
+        "tooltip": "Tokens per second in the desktop panel"
     },
     "demo": {
         "type": "switch",
@@ -176,5 +197,62 @@
         "widget": "AuthenticationWidget",
         "description": "Protected inference servers",
         "default": ""
+    },
+    "panel-network": {
+        "type": "switch",
+        "default": true,
+        "description": "Network activity",
+        "tooltip": "Combined receive and transmit rates across connected interfaces"
+    },
+    "panel-memory": {
+        "type": "switch",
+        "default": true,
+        "description": "Memory usage",
+        "tooltip": "Share of system RAM currently in use"
+    },
+    "popup-network": {
+        "type": "switch",
+        "default": true,
+        "description": "Network interfaces"
+    },
+    "popup-memory": {
+        "type": "switch",
+        "default": true,
+        "description": "Memory and swap"
+    },
+    "popup-cooling": {
+        "type": "switch",
+        "default": true,
+        "description": "Cooling sensors"
+    },
+    "popup-pcie": {
+        "type": "switch",
+        "default": true,
+        "description": "PCIe links"
+    },
+    "popup-health": {
+        "type": "switch",
+        "default": true,
+        "description": "ECC errors and I/O pressure"
+    },
+    "popup-cpu": {
+        "type": "switch",
+        "default": true,
+        "description": "CPU"
+    },
+    "popup-gpu": {
+        "type": "switch",
+        "default": true,
+        "description": "GPU"
+    },
+    "popup-disks": {
+        "type": "switch",
+        "default": true,
+        "description": "Disks"
+    },
+    "popup-inference": {
+        "type": "switch",
+        "default": true,
+        "description": "Inference"
     }
 }

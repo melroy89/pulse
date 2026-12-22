@@ -1,6 +1,6 @@
 # Pulse
 
-A Cinnamon 6.8 panel applet for live CPU, GPU, disk and local inference activity. Click the panel to see readings and up to one minute of history by default. Use **Configure** to choose panel readings individually. All hardware readings and inference throughput are enabled initially. The panel entry is text-only by default. Enable **Show the icon in the panel** to add the icon. When there are no selected readings to display, the text-only entry shows **Pulse** so the dashboard stays accessible.
+A Cinnamon 6.8 panel applet for live CPU, GPU, disk, network, memory and local inference activity. Click the panel to see readings and up to one minute of history by default. Use **Configure → Panel** to choose panel readings and the optional popup sections independently. All hardware readings and inference throughput are enabled initially. The panel entry is text-only by default. Enable **Show the icon in the panel** to add the icon. When there are no selected readings to display, the text-only entry shows **Pulse** so the dashboard stays accessible.
 
 | Source                           | Readings                                                                              |
 | -------------------------------- | ------------------------------------------------------------------------------------- |
@@ -8,7 +8,10 @@ A Cinnamon 6.8 panel applet for live CPU, GPU, disk and local inference activity
 | AMDGPU sysfs                     | Utilisation, VRAM in use, power and hotspot temperature                               |
 | NVIDIA driver with `nvidia-smi`  | Utilisation, VRAM in use, power and GPU temperature when exposed                      |
 | Linux block statistics and hwmon | Per-device read (↑) and write (↓) throughput, busy time, and temperature when exposed |
-| Local llama.cpp `/metrics`       | Request activity and server-wide generation throughput when exposed                   |
+| Physical network interfaces      | Receive and transmit rates, link speed and status, drops and errors                   |
+| Linux memory and pressure        | Available RAM, swap use, zram allocation and 10-second memory pressure                |
+| Linux hwmon, PCIe and EDAC       | Cooling sensors, negotiated link speed and width, and memory error counts             |
+| Local inference endpoints        | Request activity and generation throughput when exposed                               |
 
 ## Try it
 
@@ -19,7 +22,9 @@ mkdir -p ~/.local/share/cinnamon/applets
 ln -s "$PWD/pulse@melroy" ~/.local/share/cinnamon/applets/pulse@melroy
 ```
 
-Open Cinnamon's **Applets** settings, select **Pulse** and add it to the panel. Enable **Use simulated readings** in the applet settings to preview all four sections. The panel and popup identify simulated data.
+Open Cinnamon's **Applets** settings, select **Pulse** and add it to the panel. Enable **Use simulated readings** in the applet settings to preview a repeating sequence of idle periods, disk and network transfers, and model generation. The panel and popup identify simulated data.
+
+Open **Hardware details** in the popup for live cooling readings, negotiated PCIe links, ECC counters and I/O pressure where available. The popup lists connected physical interfaces, and the panel combines their rates.
 
 In **Configure**, use **Updates** to choose a refresh interval from 1 to 10 seconds, a history window from 30 seconds to 2 minutes, or simulated readings.
 
