@@ -9,7 +9,7 @@ A Cinnamon 6.8 panel applet for live CPU, GPU, disk, network, memory and local i
 | NVIDIA driver with `nvidia-smi`  | Utilisation, VRAM in use, power and GPU temperature when exposed                      |
 | Linux block statistics and hwmon | Per-device read (↑) and write (↓) throughput, busy time, and temperature when exposed |
 | Physical network interfaces      | Receive and transmit rates, link speed and status, drops and errors                   |
-| Linux memory and pressure        | Available RAM, swap use, zram allocation and 10-second memory pressure                |
+| Linux memory and pressure        | RAM usage relative to capacity, with separate 10-second memory pressure, swap and zram readings                |
 | Linux hwmon, PCIe and EDAC       | Cooling sensors, negotiated link speed and width, and memory error counts             |
 | Local inference endpoints        | Request activity and generation throughput when exposed                               |
 

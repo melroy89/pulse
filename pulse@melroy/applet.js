@@ -20,13 +20,13 @@ const PANEL_GROUPS = [
 const PANEL_WIDTH_SAMPLES = {
     cpu: '888%', cpuPower: '888\u202fW',
     gpu: '888%', gpuPower: '888\u202fW',
-    disk: '↑8888 ↓8888\u202fMiB/s',
-    network: '↓8888 ↑8888\u202fMb/s',
+    disk: '↑888 ↓888\u202fMiB/s',
+    network: '↓888 ↑888\u202fMb/s',
     memory: '888%', inference: '888.8\u202ftok/s',
 };
 
 const POPUP_SETTINGS = [
-    'popup-cpu', 'popup-gpu', 'popup-disks', 'popup-network', 'popup-memory',
+    'popup-cpu', 'popup-gpu', 'popup-disks', 'popup-network', 'popup-memory', 'popup-memory-pressure',
     'popup-inference', 'popup-cooling', 'popup-pcie', 'popup-health',
 ];
 
@@ -110,13 +110,38 @@ function panelMeasure(value, unit, decimals, width) {
     return `${digits}${separator}${unit}`;
 }
 
-function panelTransfer(first, second, arrows, unit) {
+function panelInferenceRate(tokens) {
+    if (!Number.isFinite(tokens))
+        return null;
+    if (tokens < 999.95)
+        return panelMeasure(tokens, 'tok/s', 1, 5);
+    if (tokens < 999500) {
+        const rate = tokens / 1000;
+        return panelMeasure(rate, 'ktok/s', rate < 99.95 ? 1 : 0, 0);
+    }
+    const rate = tokens / 1000000;
+    return panelMeasure(rate, 'Mtok/s', rate < 9.95 ? 1 : 0, 0);
+}
+
+function panelTransfer(first, second, arrows, units, factor) {
     if (!Number.isFinite(first) || !Number.isFinite(second))
         return null;
-    // Fit each rate into four characters without rounding away light traffic.
-    const values = [first, second].map(value => value < 99.95 ? value.toFixed(1)
-        : value < 9999.5 ? value.toFixed(0) : `${(value / 1000).toFixed(0)}k`);
-    return `${arrows[0]}${values[0]} ${arrows[1]}${values[1]}\u202f${unit}`;
+    let unit = 0;
+    let peak = Math.max(first, second);
+    let scale = 1;
+    // Switch both directions together before an integer would need a fourth digit.
+    while (peak >= 999.5 && unit < units.length - 1) {
+        peak /= factor;
+        scale *= factor;
+        unit++;
+    }
+    const format = value => {
+        if (unit > 0 && value > 0 && value / scale < 0.05)
+            return '<0.1';
+        const scaled = value / scale;
+        return scaled.toFixed(scaled < 9.95 ? 1 : 0);
+    };
+    return `${arrows[0]}${format(first)} ${arrows[1]}${format(second)}\u202f${units[unit]}`;
 }
 
 function chartCeiling(history, current, minimum) {
@@ -154,7 +179,7 @@ function demoSnapshot(time, elapsed) {
     const fraction = phase - index;
     const blend = fraction * fraction * (3 - 2 * fraction);
     const reading = (...values) => values[index] + (values[(index + 1) % values.length] - values[index]) * blend;
-    const throughput = reading(0, 0, 0, 18, 106, 28, 0, 0);
+    const throughput = reading(0, 0, 0, 18, 1480, 82, 0, 0);
     return {
         time,
         cpu: {
@@ -171,7 +196,7 @@ function demoSnapshot(time, elapsed) {
         }],
         disks: [
             { id: 'demo1', name: 'Crucial T705',
-                readRate: reading(0, 14, 1820, 3250, 33, 210, 4, 0),
+                readRate: reading(0, 14, 1820, 5020, 33, 210, 4, 0),
                 writeRate: reading(0, 760, 115, 82, 4, 1150, 28, 0),
                 busy: reading(0, 38, 75, 96, 7, 58, 9, 0),
                 temperature: reading(35, 38, 48, 57, 48, 52, 43, 36) },
@@ -183,8 +208,8 @@ function demoSnapshot(time, elapsed) {
         ],
         network: [
             { id: 'demo-ethernet', name: 'Ethernet', status: 'up', speed_mbps: 2500,
-                receiveRate: reading(0.1, 1480, 350, 8, 1.2, 26, 142, 0.2),
-                transmitRate: reading(0, 32, 14, 6, 0.8, 710, 65, 0.1),
+                receiveRate: reading(0.1, 2210, 350, 8, 1.2, 26, 142, 0.2),
+                transmitRate: reading(0, 32, 14, 6, 0.8, 1240, 65, 0.1),
                 rx_dropped: Math.floor(elapsed / 24), tx_dropped: 0, rx_errors: 0, tx_errors: 0 },
         ],
         memory: {
@@ -223,7 +248,7 @@ class ReadingRow extends PopupMenu.PopupBaseMenuItem {
         this.actor.add_style_class_name('pulse-reading-row');
 
         const layout = new St.BoxLayout({ style_class: 'pulse-reading-layout', x_expand: true });
-        const text = new St.BoxLayout({ vertical: true, width: 4 * READING_WIDTH });
+        const text = new St.BoxLayout({ vertical: true, x_expand: true });
         this.title = new St.Label({ style_class: 'pulse-reading-title' });
         this.title.clutter_text.ellipsize = Pango.EllipsizeMode.END;
         this.details = new St.Label({ style_class: 'pulse-reading-details' });
@@ -233,7 +258,7 @@ class ReadingRow extends PopupMenu.PopupBaseMenuItem {
 
         this.metrics = new St.BoxLayout();
         this.values = Array.from({ length: 4 }, () => {
-            const value = new St.Label({ style_class: 'pulse-reading-value', width: READING_WIDTH });
+            const value = new St.Label({ style_class: 'pulse-reading-value', width: READING_WIDTH, x_expand: true });
             value.clutter_text.ellipsize = Pango.EllipsizeMode.END;
             this.metrics.add_child(value);
             return value;
@@ -270,8 +295,11 @@ class ReadingRow extends PopupMenu.PopupBaseMenuItem {
         });
         this.history = history;
         this.historyLength = historyLength;
-        this.chartBox.visible = Boolean(history?.some(Number.isFinite));
-        if (this.chartBox.visible) {
+        const hasHistory = Boolean(history?.some(Number.isFinite));
+        this.chartBox.visible = Boolean(chart);
+        this.chart.visible = hasHistory;
+        this.scale.visible = hasHistory;
+        if (hasHistory) {
             this.ceiling = chart.adaptive
                 ? chartCeiling(history, this.ceiling, chart.ceiling)
                 : chart.ceiling;
@@ -632,7 +660,7 @@ class Pulse extends Applet.TextIconApplet {
             cpuPower: cpuPower,
             gpu: gpuBusy,
             gpuPower: gpuPower,
-            inference: panelMeasure(tokens, 'tok/s', 1, 5),
+            inference: panelInferenceRate(tokens),
         };
 
         const rows = [];
@@ -716,7 +744,7 @@ class Pulse extends Applet.TextIconApplet {
                     status[server.status]);
             }
         }
-        this.panelReadings.disk = panelTransfer(totalRead, totalWrite, '↑↓', 'MiB/s');
+        this.panelReadings.disk = panelTransfer(totalRead, totalWrite, '↑↓', ['MiB/s', 'GiB/s', 'TiB/s'], 1024);
         this.updatePanelLabel();
         this.updateDiagnostics(sample.diagnostics, memory);
         if (!rows.length && !this.diagnosticsMenu.actor.visible)
@@ -760,7 +788,7 @@ class Pulse extends Applet.TextIconApplet {
                 { kind: 'network', label: 'Receive + transmit', ceiling: 10, unit: 'Mb/s', adaptive: true });
             }
         }
-        this.panelReadings.network = panelTransfer(totalReceive, totalTransmit, '↓↑', 'Mb/s');
+        this.panelReadings.network = panelTransfer(totalReceive, totalTransmit, '↓↑', ['Mb/s', 'Gb/s', 'Tb/s'], 1000);
     }
 
     appendMemory(memory, add) {
@@ -770,17 +798,30 @@ class Pulse extends Applet.TextIconApplet {
         const usedPercent = total > 0 && available !== null
             ? 100 * Math.max(0, Math.min(1, (total - available) / total)) : null;
         this.panelReadings.memory = panelMeasure(usedPercent, '%', 0, 3);
-        if (!this['popup-memory'])
-            return;
-        const availableReading = measure(available === null ? null : available / GIB, 'GiB', 1);
-        const zramReading = zram !== null && zram < MIB
-            ? measure(zram / 1024, 'KiB zram') : measure(zram / MIB, 'MiB zram', 1);
-        add('memory', 'Available memory', [
-            availableReading && { text: availableReading, accessibleName: `${availableReading} RAM available` },
-            measure(swap === null ? null : swap / GIB, 'GiB swap', 1),
-            zram === null ? null : zramReading,
-            measure(pressure, '% stalled', 2),
-        ], pressure, { kind: 'memory', label: 'Memory pressure', ceiling: 1, unit: '%', adaptive: true });
+        if (this['popup-memory']) {
+            const used = Number.isFinite(total) && Number.isFinite(available)
+                ? Math.max(0, total - available) / GIB : null;
+            const usedReading = measure(used, 'GiB', 1);
+            const totalReading = measure(total === null ? null : total / GIB, 'GiB', 1);
+            const availableReading = measure(available === null ? null : available / GIB, 'GiB avail.', 0);
+            add('memory', 'Memory usage', [
+                usedReading && { text: usedReading, accessibleName: `${usedReading} used` },
+                totalReading && { text: usedReading ? `of ${totalReading}` : totalReading,
+                    accessibleName: `${totalReading} total` },
+                availableReading && { text: availableReading, accessibleName: `${(available / GIB).toFixed(1)} GiB RAM available` },
+            ], usedPercent, { kind: 'memory', label: 'Used', ceiling: 100, unit: '%' });
+        }
+
+        if (this['popup-memory-pressure']) {
+            const zramReading = zram === null ? null : zram >= 1000 * MIB
+                ? measure(zram / GIB, 'GiB zram', 1) : zram >= MIB
+                    ? measure(zram / MIB, 'MiB zram') : measure(zram / 1024, 'KiB zram');
+            add('memory-pressure', 'Memory pressure', [
+                measure(pressure, '% stalled', 2),
+                measure(swap === null ? null : swap / GIB, 'GiB swap', 1),
+                zramReading,
+            ], pressure, { kind: 'pressure', label: 'Stalls · 10 s avg', ceiling: 1, unit: '%', adaptive: true });
+        }
     }
 
     updateDiagnostics(diagnostics, memory) {

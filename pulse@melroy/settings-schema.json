@@ -99,6 +99,7 @@
                 "popup-disks",
                 "popup-network",
                 "popup-memory",
+                "popup-memory-pressure",
                 "popup-inference",
                 "popup-cooling",
                 "popup-pcie",
@@ -218,7 +219,7 @@
     "popup-memory": {
         "type": "switch",
         "default": true,
-        "description": "Memory and swap"
+        "description": "Memory usage"
     },
     "popup-cooling": {
         "type": "switch",
@@ -254,5 +255,10 @@
         "type": "switch",
         "default": true,
         "description": "Inference"
+    },
+    "popup-memory-pressure": {
+        "type": "switch",
+        "default": true,
+        "description": "Memory pressure"
     }
 }
