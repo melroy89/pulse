@@ -464,7 +464,6 @@ class Pulse extends Applet.TextIconApplet {
             overlay_scrollbars: true,
             reactive: true,
         });
-        scroll.set_style('max-height: 540px;');
         scroll.add_actor(container.box);
         scroll._delegate = container;
         container.actor = scroll;
