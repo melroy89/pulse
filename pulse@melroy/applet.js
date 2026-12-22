@@ -262,7 +262,12 @@ class ReadingRow extends PopupMenu.PopupBaseMenuItem {
         this.title.clutter_text.ellipsize = Pango.EllipsizeMode.END;
         this.details = new St.Label({ style_class: 'pulse-reading-details' });
         this.details.clutter_text.ellipsize = Pango.EllipsizeMode.END;
-        text.add_child(this.title);
+        const heading = new St.BoxLayout({ style_class: 'pulse-reading-heading' });
+        this.qualifier = new St.Label({ style_class: 'pulse-reading-details', x_expand: true });
+        this.qualifier.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+        heading.add_child(this.title);
+        heading.add_child(this.qualifier);
+        text.add_child(heading);
         text.add_child(this.details);
 
         this.metrics = new St.BoxLayout();
@@ -306,8 +311,10 @@ class ReadingRow extends PopupMenu.PopupBaseMenuItem {
         this.addActor(layout, { expand: true, span: -1 });
     }
 
-    update({ title, details, readings, history, historyLength, chart }, showLatest) {
+    update({ title, qualifier, details, readings, history, historyLength, chart }, showLatest) {
         this.title.set_text(title);
+        this.qualifier.set_text(qualifier ?? '');
+        this.qualifier.visible = Boolean(qualifier);
         this.details.set_text(details || '');
         this.details.visible = Boolean(details);
         this.metrics.visible = Boolean(readings?.some(Boolean));
@@ -709,14 +716,15 @@ class Pulse extends Applet.TextIconApplet {
 
         const rows = [];
         const historyLength = Math.floor(this.historyWindow / this.refreshInterval) + 1;
-        const add = (id, title, readings, trend, chart, status) => {
+        const add = (id, title, readings, trend, chart, { status, qualifier, model } = {}) => {
             const history = this.history.get(id) ?? [];
             history.push(Number.isFinite(trend) ? trend : null);
             if (history.length > historyLength)
                 history.splice(0, history.length - historyLength);
             this.history.set(id, history);
-            rows.push({ id, title, readings, details: readings.some(Boolean) ? null
-                : status ?? 'Waiting for readings', history, historyLength, chart });
+            const readingStatus = readings.some(Boolean) ? null : status ?? 'Waiting for readings';
+            const details = model && readingStatus ? `${readingStatus} (${model})` : model || readingStatus;
+            rows.push({ id, title, qualifier, readings, details, history, historyLength, chart });
         };
         if (this.demo)
             rows.push({ id: 'demo', title: 'Demo mode', details: 'Simulated readings' });
@@ -780,12 +788,11 @@ class Pulse extends Applet.TextIconApplet {
                     online: server.active === 0 ? 'Idle'
                         : server.active > 0 ? 'Processing' : 'Connected',
                 };
-                const title = server.model ? `${server.engine} · ${server.model}`
-                    : servers.length > 1 ? `${server.engine} · :${server.port}` : server.engine;
-                add(`inference-${server.id}`, title, [server.tokens > 0 ? measure(server.tokens, 'tok/s', 1) : null],
+                add(`inference-${server.id}`, server.engine, [server.tokens > 0 ? measure(server.tokens, 'tok/s', 1) : null],
                     server.tokens ?? (server.active === 0 ? 0 : null),
                     { kind: 'inference', label: 'Generation', ceiling: 20, unit: 'tok/s', adaptive: true },
-                    status[server.status]);
+                    { status: status[server.status], model: server.model,
+                        qualifier: servers.length > 1 ? `Port ${server.port}` : null });
             }
         }
         this.panelReadings.disk = panelTransfer(totalRead, totalWrite, '↑↓', ['MiB/s', 'GiB/s', 'TiB/s'], 1024);
@@ -804,7 +811,6 @@ class Pulse extends Applet.TextIconApplet {
         let totalTransmit = null;
         for (const link of interfaces.filter(isActive)) {
             const id = `network-${link.id}`;
-            const title = `Network · ${link.name}`;
             const old = oldInterfaces.get(link.id);
             const receive = link.receiveRate ?? rate(link.rx, old?.rx, 125000);
             const transmit = link.transmitRate ?? rate(link.tx, old?.tx, 125000);
@@ -817,19 +823,20 @@ class Pulse extends Applet.TextIconApplet {
             const errors = [link.rx_errors, link.tx_errors].filter(Number.isFinite);
             const dropped = drops.length ? drops.reduce((sum, value) => sum + value, 0) : null;
             const failed = errors.length ? errors.reduce((sum, value) => sum + value, 0) : null;
-            const counterText = [measure(dropped, 'drop'), measure(failed, 'err')].filter(Boolean).join(' · ');
+            const counterText = [measure(dropped, 'drop'), measure(failed, 'err')].filter(Boolean).join(', ');
             const counterName = [measure(dropped, 'drops'), measure(failed, 'errors')].filter(Boolean).join(', ');
             const linkSpeed = link.speed_mbps >= 1000
                 ? measure(link.speed_mbps / 1000, 'Gb/s link', link.speed_mbps % 1000 ? 1 : 0)
                 : measure(link.speed_mbps, 'Mb/s link');
             if (this['popup-network']) {
-                add(id, title, [
+                add(id, 'Network', [
                     directionalReading(receive, '↓', 'Receive', 'Mb/s'),
                     directionalReading(transmit, '↑', 'Transmit', 'Mb/s'),
                     linkSpeed ?? (link.wireless ? 'Wi-Fi' : 'Link up'),
                     counterText ? { text: counterText, accessibleName: counterName } : null,
                 ], throughput,
-                { kind: 'network', label: 'Receive + transmit', ceiling: 10, unit: 'Mb/s', adaptive: true });
+                { kind: 'network', label: 'Receive + transmit', ceiling: 10, unit: 'Mb/s', adaptive: true },
+                { qualifier: link.name });
             }
         }
         this.panelReadings.network = panelTransfer(totalReceive, totalTransmit, '↓↑', ['Mb/s', 'Gb/s', 'Tb/s'], 1000);
@@ -864,7 +871,7 @@ class Pulse extends Applet.TextIconApplet {
                 measure(pressure, '% stalled', 2),
                 measure(swap === null ? null : swap / GIB, 'GiB swap', 1),
                 zramReading,
-            ], pressure, { kind: 'pressure', label: 'Stalls · 10 s avg', ceiling: 1, unit: '%', adaptive: true });
+            ], pressure, { kind: 'pressure', label: 'Stalls (10 s avg)', ceiling: 1, unit: '%', adaptive: true });
         }
     }
 
@@ -878,15 +885,15 @@ class Pulse extends Applet.TextIconApplet {
             const current = pcieLink(link.speed_gt, link.width);
             const maximum = pcieLink(link.max_speed_gt, link.max_width);
             if (current) {
-                rows.push({ id: `pcie-${link.id}`, title: `PCIe · ${link.name}`,
-                    details: maximum && maximum !== current ? `${current} · max ${maximum}` : current });
+                rows.push({ id: `pcie-${link.id}`, title: 'PCIe', qualifier: link.name,
+                    details: maximum && maximum !== current ? `${current} (max ${maximum})` : current });
             }
         }
         if (this['popup-health'] && (Number.isFinite(memory?.ecc_corrected)
             || Number.isFinite(memory?.ecc_uncorrected))) {
             rows.push({ id: 'memory-ecc', title: 'Memory errors',
                 details: [measure(memory.ecc_corrected, 'corrected'),
-                    measure(memory.ecc_uncorrected, 'uncorrected')].filter(Boolean).join(' · ') });
+                    measure(memory.ecc_uncorrected, 'uncorrected')].filter(Boolean).join(', ') });
         }
         if (this['popup-health'] && Number.isFinite(memory?.io_pressure))
             rows.push({ id: 'io-pressure', title: 'Disk I/O pressure',
