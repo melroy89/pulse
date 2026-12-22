@@ -177,23 +177,24 @@ function demoSnapshot(time, elapsed) {
     // locking every metric to the same waveform.
     const phase = (elapsed / 6) % 8;
     const index = Math.floor(phase);
-    const fraction = phase - index;
+    // Hold each exact reading for two seconds before blending to the next phase.
+    const fraction = Math.max(0, (phase - index - 1 / 3) * 1.5);
     const blend = fraction * fraction * (3 - 2 * fraction);
     const reading = (...values) => values[index] + (values[(index + 1) % values.length] - values[index]) * blend;
-    const throughput = reading(0, 0, 0, 18, 1480, 82, 0, 0);
+    const throughput = reading(0, 0, 0, 418.6, 1480, 82, 0, 0);
     return {
         time,
         cpu: {
             busy: reading(1, 38, 89, 46, 22, 68, 11, 3),
-            watts: reading(77, 132, 275, 181, 109, 217, 96, 81),
+            watts: reading(77, 99, 275, 101, 109, 217, 96, 81),
             temperature: reading(38, 51, 72, 67, 55, 66, 49, 41),
         },
         gpus: [{
             id: 'demo-gpu', name: 'AMD Radeon RX 7900 XTX',
             busy: reading(2, 4, 25, 72, 96, 63, 12, 3),
-            watts: reading(39, 43, 107, 235, 321, 206, 63, 40),
+            watts: reading(39, 43, 107, 235, 339, 206, 63, 40),
             vram: reading(2.1, 2.8, 8.3, 19.8, 22.1, 18.7, 8.2, 2.9),
-            hotspot: reading(47, 49, 62, 78, 91, 83, 60, 49),
+            hotspot: reading(47, 49, 62, 78, 101, 83, 60, 49),
         }],
         disks: [
             { id: 'demo1', name: 'Crucial T705',
@@ -211,10 +212,10 @@ function demoSnapshot(time, elapsed) {
             { id: 'demo-ethernet', name: 'Ethernet', status: 'up', speed_mbps: 2500,
                 receiveRate: reading(0.1, 2210, 350, 8, 1.2, 26, 142, 0.2),
                 transmitRate: reading(0, 32, 14, 6, 0.8, 1240, 65, 0.1),
-                rx_dropped: Math.floor(elapsed / 24), tx_dropped: 0, rx_errors: 0, tx_errors: 0 },
+                rx_dropped: 98 + Math.floor(elapsed / 12), tx_dropped: 0, rx_errors: 0, tx_errors: 0 },
         ],
         memory: {
-            total: 128 * GIB, available: reading(111, 101, 81, 49, 33, 25, 72, 105) * GIB,
+            total: 128 * GIB, available: reading(119, 101, 81, 49, 33, 25, 72, 105) * GIB,
             swap_used: reading(0, 0, 0.2, 1.4, 2.8, 3.4, 1.1, 0.1) * GIB,
             zram_used: reading(0, 0, 58, 420, 890, 1120, 330, 29) * MIB,
             pressure: reading(0, 0, 0.08, 0.6, 2.8, 5.4, 0.3, 0),
