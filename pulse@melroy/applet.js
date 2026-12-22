@@ -5,6 +5,8 @@ const { Clutter, Gio, GLib, Pango, St } = imports.gi;
 
 const READING_WIDTH = 84;
 const CHART_WIDTH = 148;
+const CHART_HEIGHT = 36;
+const CHART_NUMBER = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 const PANEL_TEXT_MARGIN = 4;
 const GIB = 1024 ** 3;
 const MIB = 1024 ** 2;
@@ -28,7 +30,7 @@ const PANEL_WIDTH_SAMPLES = {
 
 const POPUP_SETTINGS = [
     'popup-cpu', 'popup-gpu', 'popup-disks', 'popup-network', 'popup-memory', 'popup-memory-pressure',
-    'popup-inference', 'popup-cooling', 'popup-pcie', 'popup-health',
+    'popup-inference', 'popup-cooling', 'popup-pcie', 'popup-health', 'popup-latest-value',
 ];
 
 function panelSymbol(kind) {
@@ -165,6 +167,11 @@ function directionalReading(value, arrow, action, unit) {
     return reading && { text: `${arrow} ${reading}`, accessibleName: `${action} ${reading}` };
 }
 
+function chartReading(value, unit, decimals = null) {
+    const number = decimals === null ? CHART_NUMBER.format(value) : value.toFixed(decimals);
+    return unit === '%' ? `${number}%` : `${number} ${unit}`;
+}
+
 function pcieLink(speed, width) {
     if (!Number.isFinite(speed) || !Number.isFinite(width))
         return null;
@@ -277,15 +284,29 @@ class ReadingRow extends PopupMenu.PopupBaseMenuItem {
             style_class: 'pulse-chart-scale',
             x_align: Clutter.ActorAlign.END,
         });
-        this.chart = new St.DrawingArea({ style_class: 'pulse-chart', width: CHART_WIDTH, height: 36 });
+        const plot = new St.Widget({
+            layout_manager: new Clutter.BinLayout(),
+            width: CHART_WIDTH,
+            height: CHART_HEIGHT,
+        });
+        this.chart = new St.DrawingArea({ style_class: 'pulse-chart', width: CHART_WIDTH, height: CHART_HEIGHT });
         this.chart.connect('repaint', area => this.drawChart(area));
+        this.latest = new St.Label({
+            style_class: 'pulse-chart-latest',
+            x_align: Clutter.ActorAlign.END,
+            y_align: Clutter.ActorAlign.CENTER,
+            margin_right: 10,
+            translation_y: -9,
+        });
+        plot.add_child(this.chart);
+        plot.add_child(this.latest);
         this.chartBox.add_child(this.scale);
-        this.chartBox.add_child(this.chart);
+        this.chartBox.add_child(plot);
         layout.add_child(this.chartBox);
         this.addActor(layout, { expand: true, span: -1 });
     }
 
-    update({ title, details, readings, history, historyLength, chart }) {
+    update({ title, details, readings, history, historyLength, chart }, showLatest) {
         this.title.set_text(title);
         this.details.set_text(details || '');
         this.details.visible = Boolean(details);
@@ -298,17 +319,35 @@ class ReadingRow extends PopupMenu.PopupBaseMenuItem {
         this.history = history;
         this.historyLength = historyLength;
         const hasHistory = Boolean(history?.some(Number.isFinite));
+        this.latest.visible = false;
         this.chartBox.visible = Boolean(chart);
-        this.chart.visible = hasHistory;
+        this.chart.get_parent().visible = hasHistory;
         this.scale.visible = hasHistory;
-        if (hasHistory) {
-            this.ceiling = chart.adaptive
-                ? chartCeiling(history, this.ceiling, chart.ceiling)
-                : chart.ceiling;
-            this.chart.set_style_class_name(`pulse-chart pulse-chart-${chart.kind}`);
-            this.scale.set_text(`${chart.label} · ${this.ceiling} ${chart.unit}`);
-            this.chart.queue_repaint();
+        if (!hasHistory)
+            return;
+
+        this.ceiling = chart.adaptive
+            ? chartCeiling(history, this.ceiling, chart.ceiling)
+            : chart.ceiling;
+        const unit = chart.kind === 'inference' ? 't/s' : chart.unit;
+        const range = `Range 0–${chartReading(this.ceiling, unit)}`;
+        this.scale.set_text(range);
+        this.scale.set_accessible_name(`${chart.label}. ${range}`);
+        this.chart.set_style_class_name(`pulse-chart pulse-chart-${chart.kind}`);
+
+        const latest = history.at(-1);
+        this.latest.visible = showLatest && Number.isFinite(latest);
+        if (this.latest.visible) {
+            const decimals = chart.kind === 'pressure' ? 2 : unit === '%' ? 0 : 1;
+            this.latest.set_text(chartReading(latest, unit, decimals));
+            // Keep the label away from the endpoint without flipping sides near the middle.
+            const ratio = latest / this.ceiling;
+            if (ratio > 0.6)
+                this.latest.translation_y = 9;
+            else if (ratio < 0.4)
+                this.latest.translation_y = -9;
         }
+        this.chart.queue_repaint();
     }
 
     drawChart(area) {
@@ -879,7 +918,7 @@ class Pulse extends Applet.TextIconApplet {
             }
         }
         for (const row of rows)
-            visible.get(row.id).update(row);
+            visible.get(row.id).update(row, this['popup-latest-value']);
     }
 }
 

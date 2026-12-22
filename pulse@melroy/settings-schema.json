@@ -3,6 +3,7 @@
         "type": "layout",
         "pages": [
             "panel-page",
+            "popup-page",
             "inference-page",
             "updates-page"
         ],
@@ -11,8 +12,7 @@
             "title": "Panel",
             "sections": [
                 "appearance",
-                "hardware",
-                "popup-sections"
+                "hardware"
             ]
         },
         "updates-page": {
@@ -92,7 +92,7 @@
         },
         "popup-sections": {
             "type": "section",
-            "title": "Popup sections",
+            "title": "Visible sections",
             "keys": [
                 "popup-cpu",
                 "popup-gpu",
@@ -104,6 +104,21 @@
                 "popup-cooling",
                 "popup-pcie",
                 "popup-health"
+            ]
+        },
+        "popup-page": {
+            "type": "page",
+            "title": "Popup",
+            "sections": [
+                "popup-sections",
+                "popup-charts"
+            ]
+        },
+        "popup-charts": {
+            "type": "section",
+            "title": "Charts",
+            "keys": [
+                "popup-latest-value"
             ]
         }
     },
@@ -260,5 +275,10 @@
         "type": "switch",
         "default": true,
         "description": "Memory pressure"
+    },
+    "popup-latest-value": {
+        "type": "switch",
+        "default": false,
+        "description": "Show latest value on charts"
     }
 }

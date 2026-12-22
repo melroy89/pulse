@@ -15,7 +15,7 @@ Pulse puts live readings in your Cinnamon panel. Click on the panel to open the 
 - **Memory** shows RAM usage and pressure
 - **Local AI** shows how fast your model generates
 
-Right-click on **Pulse → Configure** and configure what to see in the panel or in the pop-up.
+Right-click **Pulse → Configure** to choose what you see in the **Panel** and **Popup** tabs.
 
 ## Install on Linux Mint
 

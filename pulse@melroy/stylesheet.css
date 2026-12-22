@@ -28,6 +28,15 @@
     padding-bottom: 2px;
 }
 
+.pulse-chart-latest {
+    background-color: #222c33;
+    border: 1px solid #536571;
+    border-radius: 4px;
+    color: #f0f3f5;
+    font-size: 0.75em;
+    padding: 1px 4px;
+}
+
 .pulse-chart-cpu { color: #699de4; }
 .pulse-chart-gpu { color: #df896c; }
 .pulse-chart-disk { color: #56ae91; }
