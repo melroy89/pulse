@@ -1,4 +1,5 @@
 const Applet = imports.ui.applet;
+const Main = imports.ui.main;
 const PopupMenu = imports.ui.popupMenu;
 const Settings = imports.ui.settings;
 const { Clutter, Gio, GLib, Pango, St } = imports.gi;
@@ -6,6 +7,7 @@ const { Clutter, Gio, GLib, Pango, St } = imports.gi;
 const INFERENCE_SETTINGS_NAME = 'org.melroy.Pulse.InferenceSettings';
 const CHART_NUMBER = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 const PANEL_TEXT_MARGIN = 4;
+const COMPACT_POPUP_WIDTH = 700;
 const GIB = 1024 ** 3;
 const MIB = 1024 ** 2;
 const PCIE_SPEEDS = [2.5, 5, 8, 16, 32, 64, 128];
@@ -267,11 +269,16 @@ class ReadingRow extends PopupMenu.PopupBaseMenuItem {
         text.add_child(heading);
         text.add_child(this.details);
 
-        this.metrics = new St.BoxLayout();
+        this.metrics = new St.BoxLayout({ vertical: true });
+        this.firstMetricLine = new St.BoxLayout();
+        this.secondMetricLine = new St.BoxLayout({ visible: false });
+        this.metrics.add_child(this.firstMetricLine);
+        this.metrics.add_child(this.secondMetricLine);
+        this.compact = false;
         this.values = Array.from({ length: 4 }, () => {
             const value = new St.Label({ style_class: 'pulse-reading-value', x_expand: true });
             value.clutter_text.ellipsize = Pango.EllipsizeMode.END;
-            this.metrics.add_child(value);
+            this.firstMetricLine.add_child(value);
             return value;
         });
         text.add_child(this.metrics);
@@ -312,7 +319,17 @@ class ReadingRow extends PopupMenu.PopupBaseMenuItem {
         this.addActor(layout, { expand: true, span: -1 });
     }
 
-    update({ title, qualifier, details, readings, history, historyLength, chart }, showLatest) {
+    update({ title, qualifier, details, readings, history, historyLength, chart }, showLatest, compact) {
+        if (this.compact !== compact) {
+            this.compact = compact;
+            const source = compact ? this.firstMetricLine : this.secondMetricLine;
+            const target = compact ? this.secondMetricLine : this.firstMetricLine;
+            for (const value of this.values.slice(2)) {
+                source.remove_child(value);
+                target.add_child(value);
+            }
+        }
+        this.secondMetricLine.visible = compact && Boolean(readings?.slice(2).some(Boolean));
         this.title.set_text(title);
         this.qualifier.set_text(qualifier ?? '');
         this.qualifier.visible = Boolean(qualifier);
@@ -861,29 +878,15 @@ class Pulse extends Applet.TextIconApplet {
         this.appendMemory(memory, add);
 
         if (this['popup-inference'] && this.inferenceMode !== 'off') {
-            if (!servers.length) {
-                let details = 'No local inference server detected';
-                if (sample.discovery_pending)
-                    details = 'Looking for inference servers…';
-                else if (this.inferenceMode === 'manual')
-                    details = 'Configured endpoint unavailable';
-                rows.push({ id: 'inference', title: 'Inference', details });
-            }
-            for (const server of servers) {
-                const status = {
-                    auth: 'Add a bearer token in Configure → Inference',
-                    'keyring-locked': 'Desktop keyring is locked',
-                    'keyring-unavailable': 'Desktop keyring unavailable',
-                    'token-rejected': 'Server rejected the bearer token',
-                    'no-metrics': 'Throughput metrics unavailable',
-                    online: server.active === 0 ? 'Idle'
-                        : server.active > 0 ? 'Processing' : 'Connected',
-                };
+            const onlineServers = servers.filter(server => server.status === 'online');
+            for (const server of onlineServers) {
+                const status = server.active === 0 ? 'Idle'
+                    : server.active > 0 ? 'Processing' : 'Connected';
                 add(`inference-${server.id}`, server.engine, () => [server.tokens > 0 ? measure(server.tokens, 'tok/s', 1) : null],
                     server.tokens ?? (server.active === 0 ? 0 : null),
                     { kind: 'inference', label: 'Generation', ceiling: 20, unit: 'tok/s', adaptive: true },
-                    { status: status[server.status], model: server.model,
-                        qualifier: servers.length > 1 ? `Port ${server.port}` : null });
+                    { status, model: server.model,
+                        qualifier: onlineServers.length > 1 ? `Port ${server.port}` : null });
             }
         }
         this.panelReadings.disk = panelTransfer(totalRead, totalWrite, '↑↓', ['MiB/s', 'GiB/s', 'TiB/s'], 1024);
@@ -1047,8 +1050,10 @@ class Pulse extends Applet.TextIconApplet {
                 visible.set(id, row);
             }
         }
+        const monitor = Main.layoutManager.findMonitorForActor(this.actor);
+        const compact = monitor.width / global.ui_scale < COMPACT_POPUP_WIDTH;
         for (const row of rows)
-            visible.get(row.id).update(row, this['popup-latest-value']);
+            visible.get(row.id).update(row, this['popup-latest-value'], compact);
     }
 }
 
