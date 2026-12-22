@@ -5,6 +5,7 @@ const { Clutter, Gio, GLib, Pango, St } = imports.gi;
 
 const READING_WIDTH = 84;
 const CHART_WIDTH = 148;
+const PANEL_TEXT_MARGIN = 4;
 const GIB = 1024 ** 3;
 const MIB = 1024 ** 2;
 const PCIE_SPEEDS = [2.5, 5, 8, 16, 32, 64, 128];
@@ -382,7 +383,7 @@ class Pulse extends Applet.TextIconApplet {
                 box.add_child(panelSymbol(symbol));
             box.add_child(value);
             this.panelContent.add_child(box);
-            value.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+            value.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
             return { box, label, value, metrics, widthKey: null };
         });
         this._layoutBin.set_child(this.panelContent);
@@ -592,7 +593,9 @@ class Pulse extends Applet.TextIconApplet {
                 const layout = value.clutter_text.get_layout().copy();
                 layout.set_width(-1);
                 layout.set_text(sample, -1);
-                value.set_width(Math.ceil(layout.get_pixel_size()[0] + node.get_horizontal_padding()));
+                // An exact glyph advance can still clip the leading digit in St.
+                value.set_width(Math.ceil(layout.get_pixel_size()[0] + node.get_horizontal_padding())
+                    + PANEL_TEXT_MARGIN);
                 group.widthKey = widthKey;
             }
             const values = visible.map(metric => this.panelReadings[metric] ?? '—');
