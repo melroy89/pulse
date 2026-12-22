@@ -515,7 +515,9 @@ class Pulse extends Applet.TextIconApplet {
         if (!this.timer)
             return;
         GLib.source_remove(this.timer);
-        this.reset();
+        this.previous = null;
+        this.history.clear();
+        this.sample();
         this.startTimer();
     }
 
@@ -537,9 +539,38 @@ class Pulse extends Applet.TextIconApplet {
     }
 
     stopSample() {
-        if (this.process)
-            this.process.force_exit();
+        const collector = this.process;
         this.process = null;
+        if (!collector)
+            return;
+        if (collector.timeout)
+            GLib.source_remove(collector.timeout);
+        collector.cancel.cancel();
+        collector.child.force_exit();
+    }
+
+    startCollector() {
+        const port = this.inferenceMode === 'off' ? -1
+            : this.inferenceMode === 'manual' ? this.manualPort : 0;
+        const child = Gio.Subprocess.new(
+            ['/usr/bin/python3', '-B', this.collector, String(port), '--publish', '--stream'],
+            Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE
+        );
+        this.process = {
+            child,
+            input: child.get_stdin_pipe(),
+            output: new Gio.DataInputStream({ base_stream: child.get_stdout_pipe() }),
+            cancel: new Gio.Cancellable(),
+            timeout: 0,
+        };
+        return this.process;
+    }
+
+    collectorFailed(collector) {
+        if (this.process !== collector)
+            return;
+        this.stopSample();
+        this.unavailable();
     }
 
     reset() {
@@ -560,43 +591,47 @@ class Pulse extends Applet.TextIconApplet {
             this.present(sample);
             return;
         }
-        if (this.process)
+        if (this.process?.timeout)
             return;
 
-        let process;
+        let collector;
         try {
-            process = Gio.Subprocess.new(
-                ['/usr/bin/python3', '-B', this.collector, String(this.inferenceMode === 'off' ? -1
-                    : this.inferenceMode === 'manual' ? this.manualPort : 0),
-                '--publish'],
-                Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE
-            );
+            collector = this.process ?? this.startCollector();
         } catch {
             this.unavailable();
             return;
         }
-        this.process = process;
-        let timeout = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1800, () => {
-            timeout = 0;
-            process.force_exit();
+
+        collector.timeout = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1800, () => {
+            collector.timeout = 0;
+            this.collectorFailed(collector);
             return GLib.SOURCE_REMOVE;
         });
-        process.communicate_utf8_async(null, null, (source, result) => {
-            if (timeout)
-                GLib.source_remove(timeout);
+        const request = new GLib.Bytes(imports.byteArray.fromString('sample\n'));
+        collector.input.write_bytes_async(request, GLib.PRIORITY_DEFAULT, collector.cancel, (input, result) => {
             try {
-                const [, output] = source.communicate_utf8_finish(result);
-                if (this.process !== process)
+                const written = input.write_bytes_finish(result);
+                if (this.process !== collector)
                     return;
-                if (!source.get_successful())
-                    throw new Error('Collector failed');
-                this.present(JSON.parse(output));
+                if (written !== request.get_size())
+                    throw new Error('Incomplete collector request');
+                collector.output.read_line_async(GLib.PRIORITY_DEFAULT, collector.cancel, (output, reply) => {
+                    try {
+                        const [line] = output.read_line_finish_utf8(reply);
+                        if (this.process !== collector)
+                            return;
+                        const snapshot = JSON.parse(line);
+                        if (!Number.isFinite(snapshot?.time))
+                            throw new Error('Invalid collector snapshot');
+                        GLib.source_remove(collector.timeout);
+                        collector.timeout = 0;
+                        this.present(snapshot);
+                    } catch {
+                        this.collectorFailed(collector);
+                    }
+                });
             } catch {
-                if (this.process === process)
-                    this.unavailable();
-            } finally {
-                if (this.process === process)
-                    this.process = null;
+                this.collectorFailed(collector);
             }
         });
     }

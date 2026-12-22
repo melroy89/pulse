@@ -1,6 +1,5 @@
 """Discover local inference listeners and read their public telemetry."""
 
-from concurrent.futures import ThreadPoolExecutor
 import json
 import math
 import os
@@ -8,11 +7,16 @@ from pathlib import Path
 import re
 import stat
 import subprocess
+from threading import Event, Thread, local
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 
 from credentials import lookup_token, normalize_token
+
+
+PROBE_THREAD = local()
+DISCOVERY_INTERVAL = 5
 
 
 DEFAULT_PORTS = {
@@ -123,10 +127,13 @@ def managed_backend_token(pid, port):
         return None
 
 
-def local_listeners():
+def local_listeners(port_filter=None):
     """Limit discovery to recognised process owners and known local ports."""
+    command = ["ss", "-H", "-lntp"]
+    if port_filter is not None:
+        command.extend(["sport", "=", f":{port_filter}"])
     try:
-        result = subprocess.run(["ss", "-H", "-lntp"], capture_output=True,
+        result = subprocess.run(command, capture_output=True,
                                 text=True, timeout=0.25, check=True)
     except (OSError, subprocess.SubprocessError):
         return []
@@ -197,10 +204,14 @@ def decoded_slots(slots):
     return counters
 
 
-def probe(target):
+def probe(target, *, fresh_listener=True):
     host, port, hint, confirmed, owner = target
     base = f"http://{host}:{port}"
-    opener = build_opener(ProxyHandler({}), LocalMetricsOnly())
+    # Reuse the opener on this worker to avoid allocating handlers on every poll.
+    opener = getattr(PROBE_THREAD, "opener", None)
+    if opener is None:
+        opener = build_opener(ProxyHandler({}), LocalMetricsOnly())
+        PROBE_THREAD.opener = opener
     result = {"id": base, "telemetry_id": base, "port": port, "engine": hint}
 
     token = None
@@ -216,8 +227,10 @@ def probe(target):
             authentication = True
             token, keyring_status = lookup_token(base)
             if not token and hint == "llama.cpp":
-                token = managed_backend_token(owner, port)
-                managed = bool(token)
+                # A cached port can be rebound. Recheck ownership before using a managed key.
+                if owner and (fresh_listener or target in local_listeners(port)):
+                    token = managed_backend_token(owner, port)
+                    managed = bool(token)
             if token:
                 status, response = request(opener, base, path, token)
         if status in {401, 403}:
@@ -310,15 +323,7 @@ def probe(target):
     return None
 
 
-def discover(port):
-    if port < 0:
-        return []
-    if port:
-        targets = [("127.0.0.1", port, "llama.cpp", True, None)]
-    else:
-        targets = local_listeners()
-    if not targets:
-        return []
+def group_listeners(targets):
     studios = {target[4] for target in targets if target[4] and target[2] == "Unsloth Studio"}
     backends = {}
     primary = []
@@ -328,13 +333,40 @@ def discover(port):
             backends.setdefault(parent, []).append(target)
         else:
             primary.append(target)
+    return primary, backends
+
+
+class InferenceDiscovery:
+    """Refresh listener identities independently of the metric sampler."""
+
+    def __init__(self):
+        self.listeners = (), {}
+        self.stop = Event()
+        self.thread = Thread(target=self.scan, name="pulse-discovery", daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self.stop.set()
+        self.thread.join()
+
+    def scan(self):
+        while not self.stop.is_set():
+            self.listeners = group_listeners(local_listeners())
+            self.stop.wait(DISCOVERY_INTERVAL)
+
+
+def poll_listeners(listeners, probe_pool, *, fresh_listener=False):
+    primary, backends = listeners
 
     def preferred_probe(target):
-        studio = probe(target)
+        studio = probe(target, fresh_listener=fresh_listener)
         if target[2] != "Unsloth Studio" or (studio and studio["status"] == "online"):
             return studio
         for child in backends.get(target[4], ()):
-            backend = probe(child)
+            backend = probe(child, fresh_listener=fresh_listener)
             if backend and backend["status"] == "online":
                 # Keep the Studio endpoint as the identity and keyring target.
                 # A separate telemetry identity keeps counter deltas meaningful.
@@ -347,5 +379,4 @@ def discover(port):
                 }
         return studio
 
-    with ThreadPoolExecutor(max_workers=16) as pool:
-        return [server for server in pool.map(preferred_probe, primary) if server]
+    return [server for server in probe_pool.map(preferred_probe, primary) if server]

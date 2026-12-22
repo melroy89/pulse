@@ -1,8 +1,9 @@
-"""Produce one read-only snapshot for the Cinnamon applet."""
+"""Produce read-only snapshots for the Cinnamon applet."""
 
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from pathlib import Path
 import math
 import re
@@ -12,7 +13,7 @@ import sys
 import tempfile
 import time
 from diagnostics import amd_gpu_name, diagnostics_sample
-from inference import discover
+from inference import InferenceDiscovery, group_listeners, local_listeners, poll_listeners
 from memory import memory_sample
 from network import network_samples
 
@@ -121,19 +122,28 @@ def disk_samples():
         }
 
 
-def snapshot(port):
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        inference = pool.submit(discover, port)
-        nvidia = pool.submit(nvidia_gpus)
-        timestamp = time.monotonic()
-        cpu = cpu_sample()
-        amd = list(amd_gpus())
-        disks = list(disk_samples())
-        return {
-            "time": timestamp, "cpu": cpu, "gpus": amd + nvidia.result(),
-            "disks": disks, "network": network_samples(), "memory": memory_sample(),
-            "diagnostics": diagnostics_sample(), "inference": inference.result(),
-        }
+def inference_snapshot(port, probe_pool, discovery):
+    if port < 0:
+        return []
+    if port:
+        return poll_listeners(([("127.0.0.1", port, "llama.cpp", True, None)], {}), probe_pool)
+    if discovery is not None:
+        return poll_listeners(discovery.listeners, probe_pool)
+    return poll_listeners(group_listeners(local_listeners()), probe_pool, fresh_listener=True)
+
+
+def snapshot(port, pool, probe_pool, discovery):
+    inference = pool.submit(inference_snapshot, port, probe_pool, discovery)
+    nvidia = pool.submit(nvidia_gpus)
+    timestamp = time.monotonic()
+    cpu = cpu_sample()
+    amd = list(amd_gpus())
+    disks = list(disk_samples())
+    return {
+        "time": timestamp, "cpu": cpu, "gpus": amd + nvidia.result(),
+        "disks": disks, "network": network_samples(), "memory": memory_sample(),
+        "diagnostics": diagnostics_sample(), "inference": inference.result(),
+    }
 
 
 def publish_inference(servers):
@@ -151,8 +161,26 @@ def publish_inference(servers):
             temporary.unlink(missing_ok=True)
 
 
-if __name__ == "__main__":
-    sample = snapshot(int(sys.argv[1]))
-    if "--publish" in sys.argv[2:]:
+def emit_snapshot(port, pool, probe_pool, discovery, publish):
+    sample = snapshot(port, pool, probe_pool, discovery)
+    if publish:
         publish_inference(sample["inference"])
-    print(json.dumps(sample, allow_nan=False))
+    print(json.dumps(sample, allow_nan=False), flush=True)
+
+
+if __name__ == "__main__":
+    port = int(sys.argv[1])
+    options = sys.argv[2:]
+    stream = "--stream" in options
+    discovery_context = InferenceDiscovery() if stream and port == 0 else nullcontext()
+    with (
+        discovery_context as discovery,
+        ThreadPoolExecutor(max_workers=2) as pool,
+        ThreadPoolExecutor(max_workers=16) as probe_pool,
+    ):
+        if stream:
+            for request in sys.stdin:
+                if request == "sample\n":
+                    emit_snapshot(port, pool, probe_pool, discovery, "--publish" in options)
+        else:
+            emit_snapshot(port, pool, probe_pool, discovery, "--publish" in options)
