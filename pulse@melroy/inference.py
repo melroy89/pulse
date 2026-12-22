@@ -17,6 +17,7 @@ from credentials import lookup_token, normalize_token
 
 PROBE_THREAD = local()
 DISCOVERY_INTERVAL = 5
+STABLE_INTERVAL = 30
 
 
 DEFAULT_PORTS = {
@@ -204,7 +205,7 @@ def decoded_slots(slots):
     return counters
 
 
-def probe(target, *, fresh_listener=True):
+def probe(target, *, fresh_listener=True, rescan=None):
     host, port, hint, confirmed, owner = target
     base = f"http://{host}:{port}"
     # Reuse the opener on this worker to avoid allocating handlers on every poll.
@@ -223,6 +224,8 @@ def probe(target, *, fresh_listener=True):
     def get(path):
         nonlocal token, keyring_status, authorization_required, authentication, managed
         status, response = request(opener, base, path, token)
+        if status == 0 and rescan is not None:
+            rescan.set()
         if status in {401, 403} and not authentication:
             authentication = True
             token, keyring_status = lookup_token(base)
@@ -340,7 +343,8 @@ class InferenceDiscovery:
     """Refresh listener identities independently of the metric sampler."""
 
     def __init__(self):
-        self.listeners = (), {}
+        self.state = (([], {}), {})
+        self.rescan = Event()
         self.stop = Event()
         self.thread = Thread(target=self.scan, name="pulse-discovery", daemon=True)
 
@@ -350,33 +354,70 @@ class InferenceDiscovery:
 
     def __exit__(self, *_):
         self.stop.set()
+        self.rescan.set()
         self.thread.join()
 
     def scan(self):
+        previous = None
         while not self.stop.is_set():
-            self.listeners = group_listeners(local_listeners())
-            self.stop.wait(DISCOVERY_INTERVAL)
+            self.rescan.clear()
+            listeners = group_listeners(local_listeners())
+            # Replace routing hints with the inventory so a rebound port starts fresh.
+            self.state = listeners, {}
+            stable = listeners == previous
+            previous = listeners
+            if self.stop.wait(DISCOVERY_INTERVAL):
+                break
+            if stable:
+                self.rescan.wait(STABLE_INTERVAL - DISCOVERY_INTERVAL)
+
+    def poll(self, probe_pool):
+        listeners, routes = self.state
+        return poll_listeners(listeners, probe_pool, routes=routes, rescan=self.rescan)
 
 
-def poll_listeners(listeners, probe_pool, *, fresh_listener=False):
+def poll_listeners(listeners, probe_pool, *, fresh_listener=False, routes=None, rescan=None):
     primary, backends = listeners
 
+    def sample(target):
+        return probe(target, fresh_listener=fresh_listener, rescan=rescan)
+
     def preferred_probe(target):
-        studio = probe(target, fresh_listener=fresh_listener)
+        # Each primary has one worker per sample. Only remember successful routes.
+        preferred = routes.get(target) if routes is not None else None
+        if preferred:
+            child, studio = preferred
+            backend = sample(child)
+            if backend and backend["status"] == "online":
+                return studio_sample(studio, backend)
+            del routes[target]
+
+        studio = sample(target)
         if target[2] != "Unsloth Studio" or (studio and studio["status"] == "online"):
             return studio
         for child in backends.get(target[4], ()):
-            backend = probe(child, fresh_listener=fresh_listener)
+            if preferred and child == preferred[0]:
+                continue
+            backend = sample(child)
             if backend and backend["status"] == "online":
-                # Keep the Studio endpoint as the identity and keyring target.
-                # A separate telemetry identity keeps counter deltas meaningful.
-                return studio | {
-                    key: backend.get(key) for key in
-                    ("telemetry_id", "generated", "status", "active", "throughput", "slots")
-                } | {
-                    "authentication": studio["has_token"],
-                    "managed_authentication": backend["managed_authentication"],
-                }
+                if routes is not None:
+                    routes[target] = child, studio
+                return studio_sample(studio, backend)
         return studio
 
+    # The collector already runs inference concurrently with hardware sampling.
+    if len(primary) == 1:
+        server = preferred_probe(primary[0])
+        return [server] if server else []
     return [server for server in probe_pool.map(preferred_probe, primary) if server]
+
+
+def studio_sample(studio, backend):
+    # Keep Studio's identity and keyring target, but use the backend for counter deltas.
+    return studio | {
+        key: backend.get(key) for key in
+        ("telemetry_id", "generated", "status", "active", "throughput", "slots")
+    } | {
+        "authentication": studio["has_token"],
+        "managed_authentication": backend["managed_authentication"],
+    }

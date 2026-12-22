@@ -1,28 +1,29 @@
 """Read optional cooling sensors and negotiated PCIe link details."""
 
+from functools import lru_cache
 import math
 from pathlib import Path
 import re
+
+from hardware import entries, metadata, read, resolved
 
 
 SYS_CLASS = Path("/sys/class")
 
 
-def _read(path):
-    try:
-        return path.read_text().strip()
-    except OSError:
-        return ""
-
-
 def amd_gpu_name(device):
     """Use a revision-specific libdrm ID, since AMD reuses PCI device IDs."""
-    pci_id = _read(device / "device").removeprefix("0x").upper()
-    revision = _read(device / "revision").removeprefix("0x").upper()
+    pci_id = metadata(device / "device").removeprefix("0x").upper()
+    revision = metadata(device / "revision").removeprefix("0x").upper()
+    return _amd_model(pci_id, revision)
+
+
+@lru_cache(maxsize=32)
+def _amd_model(pci_id, revision):
     if not pci_id or not revision:
         return "AMD Radeon"
     for path in (Path("/usr/share/libdrm/amdgpu.ids"), Path("/usr/share/hwdata/amdgpu.ids")):
-        for line in _read(path).splitlines():
+        for line in read(path).splitlines():
             fields = [field.strip() for field in line.split(",", 2)]
             if len(fields) == 3 and fields[:2] == [pci_id, revision] and fields[2]:
                 return fields[2]
@@ -31,25 +32,25 @@ def amd_gpu_name(device):
 
 def _number(path):
     try:
-        value = float(_read(path).split()[0])
+        value = float(read(path).split()[0])
     except (ValueError, IndexError):
         return None
     return value if math.isfinite(value) else None
 
 
 def _labelled_sensors(directory, prefix):
-    for label in sorted(directory.glob(f"{prefix}*_label")):
-        name = _read(label)
+    for label in entries(directory, f"{prefix}*_label"):
+        name = metadata(label)
         value = _number(label.with_name(label.name.replace("_label", "_input")))
         if name and value is not None:
             yield name, value
 
 
-def _cooling():
+def _cooling(gpus):
     sensors = []
     chiplets = []
-    for monitor in sorted((SYS_CLASS / "hwmon").glob("hwmon*")):
-        driver = _read(monitor / "name")
+    for monitor in entries(SYS_CLASS / "hwmon", "hwmon*"):
+        driver = metadata(monitor / "name")
         if driver == "k10temp":
             chiplets.extend(value for name, value in _labelled_sensors(monitor, "temp")
                             if re.fullmatch(r"Tccd\d+", name, re.IGNORECASE))
@@ -66,9 +67,9 @@ def _cooling():
         sensors.insert(0, {"id": "cpu-chiplet", "name": "Hottest CPU chiplet",
                            "value": max(chiplets) / 1000, "unit": "°C"})
 
-    for name, device in _gpu_devices():
-        for monitor in sorted((device / "hwmon").glob("hwmon*")):
-            if _read(monitor / "name") != "amdgpu":
+    for name, device in gpus:
+        for monitor in entries(device / "hwmon", "hwmon*"):
+            if metadata(monitor / "name") != "amdgpu":
                 continue
             for label, value in _labelled_sensors(monitor, "temp"):
                 if label.lower() in {"mem", "memory", "vram"}:
@@ -84,11 +85,11 @@ def _cooling():
 
 def _gpu_devices():
     seen = set()
-    for entry in sorted((SYS_CLASS / "drm").glob("card*")):
+    for entry in entries(SYS_CLASS / "drm", "card*"):
         if not re.fullmatch(r"card\d+", entry.name):
             continue
-        device = (entry / "device").resolve()
-        vendor = _read(device / "vendor")
+        device = resolved(entry / "device")
+        vendor = metadata(device / "vendor")
         if not vendor or device in seen:
             continue
         seen.add(device)
@@ -98,11 +99,11 @@ def _gpu_devices():
         yield f"{name} ({entry.name})", device
 
 
-def _pcie():
-    devices = list(_gpu_devices())
-    for entry in sorted((SYS_CLASS / "nvme").glob("nvme*")):
+def _pcie(gpus):
+    devices = list(gpus)
+    for entry in entries(SYS_CLASS / "nvme", "nvme*"):
         if re.fullmatch(r"nvme\d+", entry.name):
-            devices.append((_read(entry / "model") or entry.name, (entry / "device").resolve()))
+            devices.append((metadata(entry / "model") or entry.name, resolved(entry / "device")))
 
     links = []
     for name, device in devices:
@@ -121,4 +122,5 @@ def _pcie():
 
 
 def diagnostics_sample():
-    return {"cooling": _cooling(), "pcie": _pcie()}
+    gpus = list(_gpu_devices())
+    return {"cooling": _cooling(gpus), "pcie": _pcie(gpus)}

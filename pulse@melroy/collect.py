@@ -13,16 +13,10 @@ import sys
 import tempfile
 import time
 from diagnostics import amd_gpu_name, diagnostics_sample
+from hardware import entries, metadata, physical_devices, read, refresh_inventory, resolved
 from inference import InferenceDiscovery, group_listeners, local_listeners, poll_listeners
 from memory import memory_sample
 from network import network_samples
-
-
-def read(path):
-    try:
-        return path.read_text().strip()
-    except OSError:
-        return ""
 
 
 def number(value, divisor=1):
@@ -38,11 +32,12 @@ def sensor(path, divisor=1):
 
 
 def hwmon(directory):
-    return {read(path / "name"): path for path in directory.glob("hwmon*")}
+    return {metadata(path / "name"): path for path in entries(directory, "hwmon*")}
 
 
 def cpu_sample():
-    ticks = [int(value) for value in read(Path("/proc/stat")).splitlines()[0].split()[1:9]]
+    with open("/proc/stat", "rb") as stats:
+        ticks = [int(value) for value in stats.readline().split()[1:9]]
     sensors = hwmon(Path("/sys/class/hwmon"))
     cpu = sensors.get("k10temp") or sensors.get("coretemp")
     socket = sensors.get("amd_hsmp_hwmon")
@@ -55,19 +50,19 @@ def cpu_sample():
 
 
 def amd_gpus():
-    for card in sorted(Path("/sys/class/drm").glob("card*")):
+    for card in entries(Path("/sys/class/drm"), "card*"):
         device = card / "device"
-        if not re.fullmatch(r"card\d+", card.name) or read(device / "vendor") != "0x1002":
+        if not re.fullmatch(r"card\d+", card.name) or metadata(device / "vendor") != "0x1002":
             continue
         monitor = hwmon(device / "hwmon").get("amdgpu")
         hotspot = None
         if monitor:
-            for label in monitor.glob("temp*_label"):
-                if read(label).lower() == "junction":
+            for label in entries(monitor, "temp*_label"):
+                if metadata(label).lower() == "junction":
                     hotspot = sensor(label.with_name(label.name.replace("_label", "_input")), 1000)
                     break
         yield {
-            "id": device.resolve().name,
+            "id": resolved(device).name,
             "name": amd_gpu_name(device),
             "busy": sensor(device / "gpu_busy_percent"),
             "vram": sensor(device / "mem_info_vram_used", 1024**3),
@@ -76,10 +71,7 @@ def amd_gpus():
         }
 
 
-def nvidia_gpus():
-    executable = shutil.which("nvidia-smi")
-    if not executable:
-        return []
+def nvidia_gpus(executable):
     try:
         result = subprocess.run(
             [executable, "--query-gpu=index,name,utilization.gpu,memory.used,power.draw,temperature.gpu",
@@ -102,8 +94,8 @@ def nvidia_gpus():
 
 
 def disk_samples():
-    for path in sorted(Path("/sys/block").iterdir()):
-        if not (path / "device").exists() or read(path / "size") == "0":
+    for path in physical_devices(Path("/sys/block")):
+        if read(path / "size") == "0":
             continue
         stats = read(path / "stat").split()
         if len(stats) < 10:
@@ -114,7 +106,7 @@ def disk_samples():
             monitor = next(iter(hwmon(device / "hwmon").values()), None)
         yield {
             "id": path.name,
-            "name": read(path / "device/model") or path.name,
+            "name": metadata(path / "device/model") or path.name,
             "read": int(stats[2]) * 512,
             "written": int(stats[6]) * 512,
             "busy_ms": int(stats[9]),
@@ -128,19 +120,21 @@ def inference_snapshot(port, probe_pool, discovery):
     if port:
         return poll_listeners(([("127.0.0.1", port, "llama.cpp", True, None)], {}), probe_pool)
     if discovery is not None:
-        return poll_listeners(discovery.listeners, probe_pool)
+        return discovery.poll(probe_pool)
     return poll_listeners(group_listeners(local_listeners()), probe_pool, fresh_listener=True)
 
 
 def snapshot(port, pool, probe_pool, discovery):
     inference = pool.submit(inference_snapshot, port, probe_pool, discovery)
-    nvidia = pool.submit(nvidia_gpus)
+    executable = shutil.which("nvidia-smi")
+    nvidia = pool.submit(nvidia_gpus, executable) if executable else None
     timestamp = time.monotonic()
+    refresh_inventory()
     cpu = cpu_sample()
     amd = list(amd_gpus())
     disks = list(disk_samples())
     return {
-        "time": timestamp, "cpu": cpu, "gpus": amd + nvidia.result(),
+        "time": timestamp, "cpu": cpu, "gpus": amd + (nvidia.result() if nvidia else []),
         "disks": disks, "network": network_samples(), "memory": memory_sample(),
         "diagnostics": diagnostics_sample(), "inference": inference.result(),
     }

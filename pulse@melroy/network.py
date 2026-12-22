@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+from hardware import physical_devices, read
+
 
 NETWORK_PATH = Path("/sys/class/net")
 COUNTERS = {
@@ -14,30 +16,20 @@ COUNTERS = {
 }
 
 
-def read_text(path):
-    try:
-        return path.read_text().strip()
-    except OSError:
-        return ""
-
-
 def read_counter(path):
-    value = read_text(path)
+    value = read(path)
     return int(value) if value.isascii() and value.isdecimal() else None
 
 
 def network_samples():
     try:
-        interfaces = sorted(NETWORK_PATH.iterdir())
+        interfaces = physical_devices(NETWORK_PATH)
     except OSError:
         return []
 
     samples = []
     for interface in interfaces:
-        if not (interface / "device").exists():
-            continue
-
-        status = read_text(interface / "operstate") or "unknown"
+        status = read(interface / "operstate") or "unknown"
         counters = {
             name: read_counter(interface / "statistics" / counter)
             for name, counter in COUNTERS.items()
