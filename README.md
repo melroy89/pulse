@@ -31,7 +31,7 @@ You’ll need the **Cinnamon edition with Cinnamon 6.4 or newer**.
 - The Python collector reads Linux hardware counters for CPU, memory, disks, and physical network interfaces. GPU readings come from the AMD driver or `nvidia-smi`, when available.
 - Memory usage is based on available RAM. Memory pressure measures time spent waiting for memory over the last 10 seconds. **Hardware details** can also show fans, cooling sensors, PCIe links, ECC counts, and I/O pressure.
 - Local inference telemetry comes from supported endpoints for llama.cpp, Unsloth Studio, vLLM, and SGLang. If a server requires a token, use **Configure → Inference → Authentication**. Tokens are stored in the desktop keyring through Secret Service (`gir1.2-secret-1` on Linux Mint).
-- Pulse samples known servers and hardware counters at your refresh interval. It checks for hardware changes every 15 seconds. Automatic server discovery runs at startup and again after 5 seconds, then every 30 seconds while the server list is stable. A failed connection brings the next scan forward.
+- Pulse samples known servers and hardware counters at your refresh interval. It checks for hardware changes every 15 seconds. Every 5 seconds, Pulse checks Linux TCP socket tables in `/proc` for changes. It runs `ss` for server discovery only at startup, after listener changes or when a connection fails. If the tables are unavailable, new servers may go undetected until access returns or Pulse restarts.
 - The applet supports Cinnamon on X11 and Wayland. Readings vary by hardware and driver.
 
 Browse [the Pulse source on GitHub](https://github.com/melroy89/pulse/tree/main/pulse%40melroy).

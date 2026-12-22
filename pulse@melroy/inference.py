@@ -17,7 +17,6 @@ from credentials import lookup_token, normalize_token
 
 PROBE_THREAD = local()
 DISCOVERY_INTERVAL = 5
-STABLE_INTERVAL = 30
 
 
 DEFAULT_PORTS = {
@@ -128,7 +127,32 @@ def managed_backend_token(pid, port):
         return None
 
 
+def listener_signature():
+    """Detect TCP listener changes, including a new socket on the same port."""
+    sockets = set()
+    for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            with open(table, "rb") as rows:
+                if b"local_address" not in next(rows, b""):
+                    return None
+                for row in rows:
+                    fields = row.split()
+                    if fields[3] == b"0A":  # TCP_LISTEN
+                        sockets.add((fields[1], fields[9]))  # address:port, inode
+        except FileNotFoundError:
+            if table == "/proc/net/tcp6" and not Path("/proc/net/if_inet6").exists():
+                continue
+            return None
+        except (OSError, IndexError):
+            return None
+    return sockets
+
+
 def local_listeners(port_filter=None):
+    return scan_owners(port_filter) or []
+
+
+def scan_owners(port_filter=None):
     """Limit discovery to recognised process owners and known local ports."""
     command = ["ss", "-H", "-lntp"]
     if port_filter is not None:
@@ -137,7 +161,7 @@ def local_listeners(port_filter=None):
         result = subprocess.run(command, capture_output=True,
                                 text=True, timeout=0.25, check=True)
     except (OSError, subprocess.SubprocessError):
-        return []
+        return None
     targets = {}
     for line in result.stdout.splitlines():
         fields = line.split()
@@ -354,22 +378,21 @@ class InferenceDiscovery:
 
     def __exit__(self, *_):
         self.stop.set()
-        self.rescan.set()
         self.thread.join()
 
     def scan(self):
         previous = None
+        self.rescan.set()  # Identify owners once at startup, even without /proc.
         while not self.stop.is_set():
-            self.rescan.clear()
-            listeners = group_listeners(local_listeners())
-            # Replace routing hints with the inventory so a rebound port starts fresh.
-            self.state = listeners, {}
-            stable = listeners == previous
-            previous = listeners
-            if self.stop.wait(DISCOVERY_INTERVAL):
-                break
-            if stable:
-                self.rescan.wait(STABLE_INTERVAL - DISCOVERY_INTERVAL)
+            signature = listener_signature()
+            changed = signature is not None and signature != previous
+            if changed or self.rescan.is_set():
+                self.rescan.clear()
+                targets = scan_owners()
+                if targets is not None:
+                    self.state = group_listeners(targets), {}
+                    previous = signature
+            self.stop.wait(DISCOVERY_INTERVAL)
 
     def poll(self, probe_pool):
         listeners, routes = self.state
