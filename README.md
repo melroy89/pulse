@@ -33,6 +33,6 @@ You’ll need the **Cinnamon edition with Cinnamon 6.8**.
 - Local inference telemetry comes from supported endpoints for llama.cpp, Unsloth Studio, vLLM, and SGLang. If a server requires a token, use **Configure → Inference → Authentication**. Tokens are stored in the desktop keyring through Secret Service (`gir1.2-secret-1` on Linux Mint).
 - The applet supports Cinnamon on X11 and Wayland. Readings vary by hardware and driver.
 
-See [the collectors](pulse@melroy/) for the source.
+Browse [the Pulse source on GitHub](https://github.com/melroy89/pulse/tree/main/pulse%40melroy).
 
 </details>
