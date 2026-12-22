@@ -4,7 +4,6 @@ import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
-from functools import lru_cache
 from pathlib import Path
 import math
 import re
@@ -93,7 +92,6 @@ def nvidia_gpus(executable):
     return gpus
 
 
-@lru_cache(maxsize=128)
 def disk_temperature(path):
     device = path / "device"
     monitor = next(iter(hwmon(device).values()), None)
@@ -115,7 +113,6 @@ def disk_samples():
             "read": int(stats[2]) * 512,
             "written": int(stats[6]) * 512,
             "busy_ms": int(stats[9]),
-            "temperature": disk_temperature(path),
         }
 
 
@@ -129,32 +126,70 @@ def inference_snapshot(port, probe_pool, discovery):
     return poll_listeners(group_listeners(local_listeners()), probe_pool, fresh_listener=True)
 
 
-_next_diagnostics = 0
-_diagnostics = None
+ALL_HARDWARE = frozenset("cpu gpu disks temperatures network memory pressure health cooling pcie".split())
 
 
-def hardware_details(now):
-    global _next_diagnostics, _diagnostics
-    if now >= _next_diagnostics:
-        disk_temperature.cache_clear()
-        _diagnostics = diagnostics_sample()
-        _next_diagnostics = now + 5
-    return _diagnostics
+def read_details(categories, disks):
+    diagnostics = {}
+    if categories & {"cooling", "pcie"}:
+        diagnostics = diagnostics_sample("cooling" in categories, "pcie" in categories)
+    temperatures = {name: disk_temperature(Path("/sys/block") / name) for name in disks}
+    return diagnostics, temperatures
 
 
-def snapshot(port, pool, probe_pool, discovery):
+class BackgroundDetails:
+    """Keep at most one slow sensor read in flight across stream requests."""
+
+    def __init__(self):
+        self.future = None
+        self.key = None
+        self.latest = ({}, {})
+        self.next_refresh = 0
+
+    def sample(self, pool, now, categories, disks):
+        key = (categories, disks)
+        if self.future is not None and self.future.done():
+            self.latest = self.future.result()
+            self.future = None
+        if key != self.key:
+            # Keep readings shared by both selections while the new ones load.
+            diagnostics, temperatures = self.latest
+            self.latest = (
+                {k: v for k, v in diagnostics.items() if k in categories},
+                {k: v for k, v in temperatures.items() if k in disks},
+            )
+            if self.future is not None:
+                return self.latest
+            self.key = key
+            self.next_refresh = 0
+        if self.future is None and now >= self.next_refresh and (categories or disks):
+            self.future = pool.submit(read_details, categories, disks)
+            self.next_refresh = now + 5
+        return self.latest
+
+
+def snapshot(port, pool, probe_pool, discovery, enabled=ALL_HARDWARE, background=None):
     inference = pool.submit(inference_snapshot, port, probe_pool, discovery) if port >= 0 else None
     refresh_inventory()
-    executable = nvidia_executable()
+    executable = nvidia_executable() if "gpu" in enabled else None
     nvidia = pool.submit(nvidia_gpus, executable) if executable else None
     timestamp = time.monotonic()
-    cpu = cpu_sample()
-    amd = list(amd_gpus())
-    diagnostics = hardware_details(timestamp)
-    disks = list(disk_samples())
-    memory = memory_sample()
-    network = network_samples()
+    cpu = cpu_sample() if "cpu" in enabled else {}
+    amd = list(amd_gpus()) if "gpu" in enabled else []
+    disks = list(disk_samples()) if "disks" in enabled else []
+    names = tuple(disk["id"] for disk in disks) if "temperatures" in enabled else ()
+    categories = enabled & {"cooling", "pcie"}
+    if background is None:
+        diagnostics, temperatures = read_details(categories, names)
+    else:
+        diagnostics, temperatures = background.sample(pool, timestamp, categories, names)
+    memory = None
+    if enabled & {"memory", "pressure", "health"}:
+        memory = memory_sample("memory" in enabled, "pressure" in enabled, "health" in enabled)
+    network = network_samples() if "network" in enabled else []
     servers = inference.result() if inference else []
+    for disk in disks:
+        disk["temperature"] = temperatures.get(disk["id"])
     return {
         "time": timestamp, "cpu": cpu, "gpus": amd + (nvidia.result() if nvidia else []),
         "disks": disks, "network": network, "memory": memory,
@@ -196,8 +231,8 @@ def publish_inference(servers, pending=False):
             temporary.unlink(missing_ok=True)
 
 
-def emit_snapshot(port, pool, probe_pool, discovery, publish):
-    sample = snapshot(port, pool, probe_pool, discovery)
+def emit_snapshot(port, pool, probe_pool, discovery, publish, enabled=ALL_HARDWARE, background=None):
+    sample = snapshot(port, pool, probe_pool, discovery, enabled, background)
     if publish:
         publish_inference(sample["inference"], sample["discovery_pending"])
     print(json.dumps(sample, allow_nan=False), flush=True)
@@ -210,12 +245,16 @@ if __name__ == "__main__":
     discovery_context = InferenceDiscovery() if stream and port == 0 else nullcontext()
     with (
         discovery_context as discovery,
-        ThreadPoolExecutor(max_workers=2) as pool,
+        ThreadPoolExecutor(max_workers=3) as pool,
         ThreadPoolExecutor(max_workers=16) as probe_pool,
     ):
         if stream:
+            background = BackgroundDetails()
             for request in sys.stdin:
-                if request == "sample\n":
-                    emit_snapshot(port, pool, probe_pool, discovery, "--publish" in options)
+                command, separator, fields = request.rstrip("\n").partition(" ")
+                if command == "sample":
+                    enabled = frozenset(fields.split()) if separator else ALL_HARDWARE
+                    emit_snapshot(port, pool, probe_pool, discovery, "--publish" in options,
+                                  enabled, background)
         else:
             emit_snapshot(port, pool, probe_pool, discovery, "--publish" in options)

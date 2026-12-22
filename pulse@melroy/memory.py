@@ -69,8 +69,8 @@ def _ecc_count(name):
     return total
 
 
-def memory_sample():
-    info = _meminfo()
+def memory_sample(usage=True, pressure=True, health=True):
+    info = _meminfo() if usage or pressure else {}
     swap_total = info.get("SwapTotal")
     swap_free = info.get("SwapFree")
     return {
@@ -79,9 +79,9 @@ def memory_sample():
         "swap_total": swap_total,
         "swap_used": max(0, swap_total - swap_free)
         if swap_total is not None and swap_free is not None else None,
-        "zram_used": _zram_used(),
-        "pressure": _pressure("memory"),
-        "io_pressure": _pressure("io"),
-        "ecc_corrected": _ecc_count("ce_count"),
-        "ecc_uncorrected": _ecc_count("ue_count"),
+        "zram_used": _zram_used() if pressure else None,
+        "pressure": _pressure("memory") if pressure else None,
+        "io_pressure": _pressure("io") if health else None,
+        "ecc_corrected": _ecc_count("ce_count") if health else None,
+        "ecc_uncorrected": _ecc_count("ue_count") if health else None,
     }

@@ -121,6 +121,6 @@ def _pcie(gpus):
     return links
 
 
-def diagnostics_sample():
+def diagnostics_sample(cooling=True, pcie=True):
     gpus = list(_gpu_devices())
-    return {"cooling": _cooling(gpus), "pcie": _pcie(gpus)}
+    return {"cooling": _cooling(gpus) if cooling else [], "pcie": _pcie(gpus) if pcie else []}

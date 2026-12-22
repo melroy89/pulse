@@ -492,7 +492,11 @@ class Pulse extends Applet.TextIconApplet {
         this.settings.bind('panel-icon', 'showPanelIcon', () => this.updatePanelIcon());
         for (const { metrics } of PANEL_GROUPS) {
             for (const key of Object.keys(metrics))
-                this.settings.bind(key, key, () => this.updatePanelLabel());
+                this.settings.bind(key, key, () => {
+                    this.updatePanelLabel();
+                    if (this.timer && this[key] && this.process?.categories !== this.hardwareCategories())
+                        this.sample();
+                });
         }
         for (const key of POPUP_SETTINGS)
             this.settings.bind(key, key, () => this.sample());
@@ -583,6 +587,22 @@ class Pulse extends Applet.TextIconApplet {
             this.sample();
     }
 
+    hardwareCategories() {
+        const enabled = {
+            cpu: this['panel-cpu'] || this['panel-cpu-power'] || this['popup-cpu'],
+            gpu: this['panel-gpu'] || this['panel-gpu-power'] || this['popup-gpu'],
+            disks: this['panel-disk'] || this['popup-disks'],
+            temperatures: this['popup-disks'],
+            network: this['panel-network'] || this['popup-network'],
+            memory: this['panel-memory'] || this['popup-memory'],
+            pressure: this['popup-memory-pressure'],
+            health: this['popup-health'],
+            cooling: this['popup-cooling'],
+            pcie: this['popup-pcie'],
+        };
+        return Object.keys(enabled).filter(key => enabled[key]).join(' ');
+    }
+
     sample() {
         if (this.demo) {
             const now = GLib.get_monotonic_time() / 1000000;
@@ -609,7 +629,8 @@ class Pulse extends Applet.TextIconApplet {
             this.collectorFailed(collector);
             return GLib.SOURCE_REMOVE;
         });
-        const request = new GLib.Bytes(imports.byteArray.fromString('sample\n'));
+        collector.categories = this.hardwareCategories();
+        const request = new GLib.Bytes(imports.byteArray.fromString(`sample ${collector.categories}\n`));
         collector.input.write_bytes_async(request, GLib.PRIORITY_DEFAULT, collector.cancel, (input, result) => {
             try {
                 const written = input.write_bytes_finish(result);
@@ -628,6 +649,9 @@ class Pulse extends Applet.TextIconApplet {
                         GLib.source_remove(collector.timeout);
                         collector.timeout = 0;
                         this.present(snapshot);
+                        // Settings can change while the collector is answering.
+                        if (collector.categories !== this.hardwareCategories())
+                            this.sample();
                     } catch {
                         this.collectorFailed(collector);
                     }
@@ -759,26 +783,24 @@ class Pulse extends Applet.TextIconApplet {
 
         const rows = [];
         const historyLength = Math.floor(this.historyWindow / this.refreshInterval) + 1;
-        const add = (id, title, readings, trend, chart, { status, qualifier, model } = {}) => {
+        const add = (id, title, formatReadings, trend, chart, { status, qualifier, model } = {}) => {
             const history = this.history.get(id) ?? [];
             history.push(Number.isFinite(trend) ? trend : null);
             if (history.length > historyLength)
                 history.splice(0, history.length - historyLength);
             this.history.set(id, history);
-            const readingStatus = readings.some(Boolean) ? null : status ?? 'Waiting for readings';
-            const details = model && readingStatus ? `${readingStatus} (${model})` : model || readingStatus;
-            rows.push({ id, title, qualifier, readings, details, history, historyLength, chart });
+            rows.push({ id, title, qualifier, formatReadings, status, model, history, historyLength, chart });
         };
         if (this.demo)
             rows.push({ id: 'demo', title: 'Demo mode', details: 'Simulated readings' });
         if (this['popup-cpu']) {
-            add('cpu', 'CPU', [measure(cpuBusy, '%'), measure(cpu.watts, 'W'),
+            add('cpu', 'CPU', () => [measure(cpuBusy, '%'), measure(cpu.watts, 'W'),
                 measure(cpu.temperature, '°C', 1)], cpuBusy,
             { kind: 'cpu', label: 'Load', ceiling: 100, unit: '%' });
         }
         if (this['popup-gpu']) {
             for (const gpu of gpus) {
-                add(gpu.id, gpu.name, [measure(gpu.busy, '%'), measure(gpu.watts, 'W'),
+                add(gpu.id, gpu.name, () => [measure(gpu.busy, '%'), measure(gpu.watts, 'W'),
                     measure(gpu.hotspot, '°C hot') ?? measure(gpu.temperature, '°C'),
                     measure(gpu.vram, 'GiB VRAM', 1)], gpu.busy,
                 { kind: 'gpu', label: 'Load', ceiling: 100, unit: '%' });
@@ -802,7 +824,7 @@ class Pulse extends Applet.TextIconApplet {
             const utilisation = busy === null ? null : Math.min(busy, 100);
             const throughput = read !== null && write !== null ? read + write : null;
             if (this['popup-disks']) {
-                add(disk.id, disk.name, [
+                add(disk.id, disk.name, () => [
                     directionalReading(read, '↑', 'Read', 'MiB/s'),
                     directionalReading(write, '↓', 'Write', 'MiB/s'),
                     measure(utilisation, '% busy'),
@@ -835,7 +857,7 @@ class Pulse extends Applet.TextIconApplet {
                     online: server.active === 0 ? 'Idle'
                         : server.active > 0 ? 'Processing' : 'Connected',
                 };
-                add(`inference-${server.id}`, server.engine, [server.tokens > 0 ? measure(server.tokens, 'tok/s', 1) : null],
+                add(`inference-${server.id}`, server.engine, () => [server.tokens > 0 ? measure(server.tokens, 'tok/s', 1) : null],
                     server.tokens ?? (server.active === 0 ? 0 : null),
                     { kind: 'inference', label: 'Generation', ceiling: 20, unit: 'tok/s', adaptive: true },
                     { status: status[server.status], model: server.model,
@@ -863,27 +885,31 @@ class Pulse extends Applet.TextIconApplet {
                 totalReceive = (totalReceive ?? 0) + receive;
                 totalTransmit = (totalTransmit ?? 0) + transmit;
             }
-            const drops = [link.rx_dropped, link.tx_dropped].filter(Number.isFinite);
-            const errors = [link.rx_errors, link.tx_errors].filter(Number.isFinite);
-            const dropped = drops.length ? drops.reduce((sum, value) => sum + value, 0) : null;
-            const failed = errors.length ? errors.reduce((sum, value) => sum + value, 0) : null;
-            const counterText = [measure(dropped, 'drop'), measure(failed, 'err')].filter(Boolean).join(', ');
-            const counterName = [measure(dropped, 'drops'), measure(failed, 'errors')].filter(Boolean).join(', ');
-            const linkSpeed = link.speed_mbps >= 1000
-                ? measure(link.speed_mbps / 1000, 'Gb/s link', link.speed_mbps % 1000 ? 1 : 0)
-                : measure(link.speed_mbps, 'Mb/s link');
             if (this['popup-network']) {
-                add(id, 'Network', [
-                    directionalReading(receive, '↓', 'Receive', 'Mb/s'),
-                    directionalReading(transmit, '↑', 'Transmit', 'Mb/s'),
-                    linkSpeed ?? (link.wireless ? 'Wi-Fi' : 'Link up'),
-                    counterText ? { text: counterText, accessibleName: counterName } : null,
-                ], throughput,
+                add(id, 'Network', () => this.networkReadings(link, receive, transmit), throughput,
                 { kind: 'network', label: 'Receive + transmit', ceiling: 10, unit: 'Mb/s', adaptive: true },
                 { qualifier: link.name });
             }
         }
         this.panelReadings.network = panelTransfer(totalReceive, totalTransmit, '↓↑', ['Mb/s', 'Gb/s', 'Tb/s'], 1000);
+    }
+
+    networkReadings(link, receive, transmit) {
+        const drops = [link.rx_dropped, link.tx_dropped].filter(Number.isFinite);
+        const errors = [link.rx_errors, link.tx_errors].filter(Number.isFinite);
+        const dropped = drops.length ? drops.reduce((sum, value) => sum + value, 0) : null;
+        const failed = errors.length ? errors.reduce((sum, value) => sum + value, 0) : null;
+        const counterText = [measure(dropped, 'drop'), measure(failed, 'err')].filter(Boolean).join(', ');
+        const counterName = [measure(dropped, 'drops'), measure(failed, 'errors')].filter(Boolean).join(', ');
+        const linkSpeed = link.speed_mbps >= 1000
+            ? measure(link.speed_mbps / 1000, 'Gb/s link', link.speed_mbps % 1000 ? 1 : 0)
+            : measure(link.speed_mbps, 'Mb/s link');
+        return [
+            directionalReading(receive, '↓', 'Receive', 'Mb/s'),
+            directionalReading(transmit, '↑', 'Transmit', 'Mb/s'),
+            linkSpeed ?? (link.wireless ? 'Wi-Fi' : 'Link up'),
+            counterText ? { text: counterText, accessibleName: counterName } : null,
+        ];
     }
 
     appendMemory(memory, add) {
@@ -894,28 +920,32 @@ class Pulse extends Applet.TextIconApplet {
             ? 100 * Math.max(0, Math.min(1, (total - available) / total)) : null;
         this.panelReadings.memory = panelMeasure(usedPercent, '%', 0, 3);
         if (this['popup-memory']) {
-            const used = Number.isFinite(total) && Number.isFinite(available)
-                ? Math.max(0, total - available) / GIB : null;
-            const usedReading = measure(used, 'GiB', 1);
-            const totalReading = measure(total === null ? null : total / GIB, 'GiB', 1);
-            const availableReading = measure(available === null ? null : available / GIB, 'GiB avail.', 0);
-            add('memory', 'Memory usage', [
-                usedReading && { text: usedReading, accessibleName: `${usedReading} used` },
-                totalReading && { text: usedReading ? `of ${totalReading}` : totalReading,
-                    accessibleName: `${totalReading} total` },
-                availableReading && { text: availableReading, accessibleName: `${(available / GIB).toFixed(1)} GiB RAM available` },
-            ], usedPercent, { kind: 'memory', label: 'Used', ceiling: 100, unit: '%' });
+            add('memory', 'Memory usage', () => {
+                const used = Number.isFinite(total) && Number.isFinite(available)
+                    ? Math.max(0, total - available) / GIB : null;
+                const usedReading = measure(used, 'GiB', 1);
+                const totalReading = measure(total === null ? null : total / GIB, 'GiB', 1);
+                const availableReading = measure(available === null ? null : available / GIB, 'GiB avail.', 0);
+                return [
+                    usedReading && { text: usedReading, accessibleName: `${usedReading} used` },
+                    totalReading && { text: usedReading ? `of ${totalReading}` : totalReading,
+                        accessibleName: `${totalReading} total` },
+                    availableReading && { text: availableReading, accessibleName: `${(available / GIB).toFixed(1)} GiB RAM available` },
+                ];
+            }, usedPercent, { kind: 'memory', label: 'Used', ceiling: 100, unit: '%' });
         }
 
         if (this['popup-memory-pressure']) {
-            const zramReading = zram === null ? null : zram >= 1000 * MIB
-                ? measure(zram / GIB, 'GiB zram', 1) : zram >= MIB
-                    ? measure(zram / MIB, 'MiB zram') : measure(zram / 1024, 'KiB zram');
-            add('memory-pressure', 'Memory pressure', [
-                measure(pressure, '% stalled', 2),
-                measure(swap === null ? null : swap / GIB, 'GiB swap', 1),
-                zramReading,
-            ], pressure, { kind: 'pressure', label: 'Stalls (10 s avg)', ceiling: 1, unit: '%', adaptive: true });
+            add('memory-pressure', 'Memory pressure', () => {
+                const zramReading = zram === null ? null : zram >= 1000 * MIB
+                    ? measure(zram / GIB, 'GiB zram', 1) : zram >= MIB
+                        ? measure(zram / MIB, 'MiB zram') : measure(zram / 1024, 'KiB zram');
+                return [
+                    measure(pressure, '% stalled', 2),
+                    measure(swap === null ? null : swap / GIB, 'GiB swap', 1),
+                    zramReading,
+                ];
+            }, pressure, { kind: 'pressure', label: 'Stalls (10 s avg)', ceiling: 1, unit: '%', adaptive: true });
         }
     }
 
@@ -968,6 +998,13 @@ class Pulse extends Applet.TextIconApplet {
         this.updateDiagnostics(diagnostics, memory);
         if (!rows.length && !this.diagnosticsMenu.actor.visible)
             rows.push({ id: 'empty', title: 'No popup sections visible', details: 'Choose sections in Configure → Panel' });
+        for (const row of rows) {
+            if (!row.formatReadings)
+                continue;
+            row.readings = row.formatReadings();
+            const status = row.readings.some(Boolean) ? null : row.status ?? 'Waiting for readings';
+            row.details = row.model && status ? `${status} (${row.model})` : row.model || status;
+        }
         this.syncRows(this.section, this.rows, rows);
     }
 

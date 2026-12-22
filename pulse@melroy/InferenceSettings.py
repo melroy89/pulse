@@ -49,14 +49,22 @@ class AuthenticationWidget(SettingsWidget):
         self._empty_notice.set_no_show_all(True)  # Only refresh() controls the empty state.
         self._auth_box.pack_start(self._empty_notice, False, False, 0)
         self._endpoint_rows = {}
-        self.refresh()
-        self._refresh_source = GLib.timeout_add_seconds(2, self.refresh)
+        self._refresh_source = None
+        self.connect("map", self.start_refresh)
+        self.connect("unmap", self.stop_refresh)
         self.connect("destroy", self.stop_refresh)
         self.connect("hierarchy-changed", lambda widget, _: GLib.idle_add(focus_clicked_tab, widget))
         self.show_all()
 
+    def start_refresh(self, *_):
+        if self._refresh_source is None:
+            self.refresh()
+            self._refresh_source = GLib.timeout_add_seconds(2, self.refresh)
+
     def stop_refresh(self, *_):
-        GLib.source_remove(self._refresh_source)
+        if self._refresh_source is not None:
+            GLib.source_remove(self._refresh_source)
+            self._refresh_source = None
 
     def refresh(self):
         pending = False
