@@ -12,7 +12,8 @@
             "title": "Panel",
             "sections": [
                 "appearance",
-                "hardware"
+                "hardware",
+                "panel-order"
             ]
         },
         "updates-page": {
@@ -47,10 +48,17 @@
                 "panel-cpu-power",
                 "panel-gpu",
                 "panel-gpu-power",
+                "panel-memory",
                 "panel-disk",
                 "panel-network",
-                "panel-memory",
                 "panel-inference"
+            ]
+        },
+        "panel-order": {
+            "type": "section",
+            "title": "Reading order",
+            "keys": [
+                "panel-reading-order"
             ]
         },
         "sampling": {
@@ -96,10 +104,10 @@
             "keys": [
                 "popup-cpu",
                 "popup-gpu",
-                "popup-disks",
-                "popup-network",
                 "popup-memory",
                 "popup-memory-pressure",
+                "popup-disks",
+                "popup-network",
                 "popup-inference",
                 "popup-cooling",
                 "popup-pcie",
@@ -126,6 +134,36 @@
         "type": "switch",
         "default": false,
         "description": "Show the applet icon"
+    },
+    "panel-reading-order": {
+        "type": "list",
+        "description": "Panel reading order",
+        "tooltip": "Select a reading group and use the arrows to move it. The top group appears first on the panel.",
+        "height": 165,
+        "hidden-buttons": ["+", "-", "edit"],
+        "columns": [
+            {
+                "id": "group",
+                "title": "Reading group",
+                "type": "string",
+                "options": {
+                    "CPU": "cpu",
+                    "GPU": "gpu",
+                    "RAM": "memory",
+                    "Disk": "disk",
+                    "Network": "network",
+                    "Inference": "inference"
+                }
+            }
+        ],
+        "default": [
+            { "group": "cpu" },
+            { "group": "gpu" },
+            { "group": "memory" },
+            { "group": "disk" },
+            { "group": "network" },
+            { "group": "inference" }
+        ]
     },
     "panel-cpu": {
         "type": "switch",

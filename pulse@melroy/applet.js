@@ -14,10 +14,10 @@ const PCIE_SPEEDS = [2.5, 5, 8, 16, 32, 64, 128];
 const PANEL_GROUPS = [
     { label: 'CPU', symbol: 'cpu', metrics: { 'panel-cpu': 'cpu', 'panel-cpu-power': 'cpuPower' } },
     { label: 'GPU', symbol: 'gpu', metrics: { 'panel-gpu': 'gpu', 'panel-gpu-power': 'gpuPower' } },
+    { label: 'RAM', symbol: 'memory', metrics: { 'panel-memory': 'memory' } },
     { label: 'Disk', symbol: 'disk', metrics: { 'panel-disk': 'disk' } },
     { label: 'Network', symbol: 'network', metrics: { 'panel-network': 'network' } },
-    { label: 'RAM', symbol: 'memory', metrics: { 'panel-memory': 'memory' } },
-    { metrics: { 'panel-inference': 'inference' } },
+    { id: 'inference', metrics: { 'panel-inference': 'inference' } },
 ];
 
 const PANEL_WIDTH_SAMPLES = {
@@ -29,7 +29,7 @@ const PANEL_WIDTH_SAMPLES = {
 };
 
 const POPUP_SETTINGS = [
-    'popup-cpu', 'popup-gpu', 'popup-disks', 'popup-network', 'popup-memory', 'popup-memory-pressure',
+    'popup-cpu', 'popup-gpu', 'popup-memory', 'popup-memory-pressure', 'popup-disks', 'popup-network',
     'popup-inference', 'popup-cooling', 'popup-pcie', 'popup-health', 'popup-latest-value',
 ];
 
@@ -443,7 +443,7 @@ class Pulse extends Applet.TextIconApplet {
         this.panelContent.set_style('spacing: 4px;');
         this.panelStatus = new St.Label({ style_class: 'applet-label' });
         this.panelContent.add_child(this.panelStatus);
-        this.panelGroups = PANEL_GROUPS.map(({ label, symbol, metrics }) => {
+        this.panelGroups = PANEL_GROUPS.map(({ label, symbol, id = symbol, metrics }) => {
             const box = new St.BoxLayout();
             box.set_style('spacing: 2px;');
             const value = new St.Label({ style_class: 'applet-label' });
@@ -452,7 +452,7 @@ class Pulse extends Applet.TextIconApplet {
             box.add_child(value);
             this.panelContent.add_child(box);
             value.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
-            return { box, label, value, metrics, widthKey: null };
+            return { id, box, label, value, metrics, widthKey: null };
         });
         this._layoutBin.set_child(this.panelContent);
         this.actor.set_label_actor(this.panelContent);
@@ -522,6 +522,8 @@ class Pulse extends Applet.TextIconApplet {
         }
         for (const key of POPUP_SETTINGS)
             this.settings.bind(key, key, () => this.sample());
+        this.settings.bind('panel-reading-order', 'panelReadingOrder', () => this.updatePanelOrder());
+        this.updatePanelOrder();
         this.updatePanelIcon();
     }
 
@@ -717,6 +719,19 @@ class Pulse extends Applet.TextIconApplet {
         this.updatePanelLabel();
     }
 
+    updatePanelOrder() {
+        const order = new Set(this.panelReadingOrder.map(row => row?.group));
+        for (const { symbol, id = symbol } of PANEL_GROUPS)
+            order.add(id);
+        const groups = new Map(this.panelGroups.map(group => [group.id, group]));
+        // Keep the status label first and append any groups missing from saved settings.
+        this.panelGroups = Array.from(order, id => groups.get(id)).filter(Boolean);
+        this.panelGroups.forEach(({ box }, index) => {
+            this.panelContent.set_child_at_index(box, index + 1);
+        });
+        this.updatePanelLabel();
+    }
+
     updatePanelLabel() {
         const labels = this.demo ? ['Demo'] : [];
         for (const [metric, reading] of Object.entries(this.panelReadings)) {
@@ -850,6 +865,8 @@ class Pulse extends Applet.TextIconApplet {
                 rows.push({ id: 'gpu', title: 'GPU', details: 'Telemetry unavailable' });
         }
 
+        this.appendMemory(memory, add);
+
         const oldDisks = new Map(previous?.disks.map(disk => [disk.id, disk]));
         let totalRead = null;
         let totalWrite = null;
@@ -877,7 +894,6 @@ class Pulse extends Applet.TextIconApplet {
             rows.push({ id: 'disks', title: 'Disks', details: 'Telemetry unavailable' });
 
         this.appendNetwork(sample.network ?? [], previous?.network ?? [], rate, add);
-        this.appendMemory(memory, add);
 
         if (this['popup-inference'] && this.inferenceMode !== 'off') {
             const onlineServers = servers.filter(server => server.status === 'online');
