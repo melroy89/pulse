@@ -2,7 +2,7 @@
 
 **See what your computer is doing, right from the Linux Mint panel.**
 
-Pulse puts live readings in your Cinnamon panel. Click on the panel to show more details and graphs.
+Pulse puts live readings in your Cinnamon panel. Click on the panel to open the pop-op which shows more details/graphs.
 
 ![Pulse on the Cinnamon panel, with compact readings for CPU, GPU, disks, network, RAM, and AI inference](docs/pulse-panel.png)
 
@@ -15,7 +15,7 @@ Pulse puts live readings in your Cinnamon panel. Click on the panel to show more
 - **Memory** shows RAM usage and pressure
 - **Local AI** shows how fast your model generates
 
-Right-click **Pulse → Configure** to choose what you see.
+Right-click on **Pulse → Configure** and configure what to see in the panel or in the pop-up.
 
 ## Install on Linux Mint
 
