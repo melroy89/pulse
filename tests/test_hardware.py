@@ -68,3 +68,46 @@ class HardwareTests(unittest.TestCase):
         updated = (cooling | {"pcie": [{"width": 16}]}, {"sda": 47})
         third.set_result(updated)
         self.assertEqual(details.sample(pool, 8, enabled, ("sda",)), updated)
+
+    def test_stalled_read_expires_and_late_result_is_discarded(self):
+        details = collect.BackgroundDetails()
+        pool = Mock()
+        first, stalled, recovery = Future(), Future(), Future()
+        pool.submit.side_effect = [first, stalled, recovery]
+        categories = {"cooling"}
+
+        def sample(now):
+            return details.sample(pool, now, categories, ("sda",))
+
+        old = ({"cooling": [{"value": 42}]}, {"sda": 43})
+        sample(0)
+        first.set_result(old)
+        self.assertEqual(sample(5), old)
+        self.assertEqual(sample(24), old)
+        self.assertEqual(sample(25), ({}, {}))
+        self.assertFalse(details.pending(25, categories))
+        self.assertEqual(pool.submit.call_count, 2)
+        stalled.set_result(old)
+        self.assertEqual(sample(60), ({}, {}))
+        fresh = ({"cooling": [{"value": 45}]}, {"sda": 47})
+        recovery.set_result(fresh)
+        self.assertEqual(sample(61), fresh)
+
+    def test_initial_scan_differs_from_empty_and_stalled_scans(self):
+        pool = Mock()
+        first = Future()
+        pool.submit.return_value = first
+        categories = {"cooling"}
+        details = collect.BackgroundDetails()
+        with patch("collect.time.monotonic", return_value=100):
+            result = collect.snapshot(-1, pool, None, None, categories, details)
+        self.assertTrue(result["diagnostics"]["pending"])
+        first.set_result(({"cooling": []}, {}))
+        with patch("collect.time.monotonic", return_value=101):
+            result = collect.snapshot(-1, pool, None, None, categories, details)
+        self.assertEqual(result["diagnostics"], {"cooling": []})
+
+        pool.submit.return_value = Future()
+        stalled = collect.BackgroundDetails()
+        stalled.sample(pool, 100, categories, ())
+        self.assertFalse(stalled.pending(125, categories))

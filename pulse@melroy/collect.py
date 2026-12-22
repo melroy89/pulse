@@ -137,6 +137,10 @@ def read_details(categories, disks):
     return diagnostics, temperatures
 
 
+# Allow two samples at the longest supported refresh interval (10 seconds).
+DETAILS_MAX_AGE = 25
+
+
 class BackgroundDetails:
     """Keep at most one slow sensor read in flight across stream requests."""
 
@@ -145,12 +149,18 @@ class BackgroundDetails:
         self.key = None
         self.latest = ({}, {})
         self.next_refresh = 0
+        self.started = None
+        self.expires = None
 
     def sample(self, pool, now, categories, disks):
         key = (categories, disks)
         if self.future is not None and self.future.done():
             self.latest = self.future.result()
+            # A late result can contain measurements taken before the stall.
+            self.expires = self.started + DETAILS_MAX_AGE
             self.future = None
+        if self.expires is not None and now >= self.expires:
+            self.latest = ({}, {})
         if key != self.key:
             # Keep readings shared by both selections while the new ones load.
             diagnostics, temperatures = self.latest
@@ -161,11 +171,23 @@ class BackgroundDetails:
             if self.future is not None:
                 return self.latest
             self.key = key
+            if not any(self.latest):
+                self.expires = None
             self.next_refresh = 0
         if self.future is None and now >= self.next_refresh and (categories or disks):
+            self.started = now
             self.future = pool.submit(read_details, categories, disks)
             self.next_refresh = now + 5
         return self.latest
+
+    def pending(self, now, categories):
+        """A completed scan may legitimately return empty sensor lists."""
+        diagnostics, _ = self.latest
+        if categories.issubset(diagnostics) or self.future is None:
+            return False
+        if self.expires is not None and now >= self.expires:
+            return False
+        return now - self.started < DETAILS_MAX_AGE
 
 
 def snapshot(port, pool, probe_pool, discovery, enabled=ALL_HARDWARE, background=None):
@@ -183,6 +205,8 @@ def snapshot(port, pool, probe_pool, discovery, enabled=ALL_HARDWARE, background
         diagnostics, temperatures = read_details(categories, names)
     else:
         diagnostics, temperatures = background.sample(pool, timestamp, categories, names)
+        if background.pending(timestamp, categories):
+            diagnostics = {**diagnostics, "pending": True}
     memory = None
     if enabled & {"memory", "pressure", "health"}:
         memory = memory_sample("memory" in enabled, "pressure" in enabled, "health" in enabled)

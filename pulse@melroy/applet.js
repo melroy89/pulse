@@ -996,8 +996,14 @@ class Pulse extends Applet.TextIconApplet {
     renderPopup({ rows, diagnostics, memory }) {
         this.pendingPopup = null;
         this.updateDiagnostics(diagnostics, memory);
-        if (!rows.length && !this.diagnosticsMenu.actor.visible)
-            rows.push({ id: 'empty', title: 'No popup sections visible', details: 'Choose sections in Configure → Panel' });
+        if (!rows.length && !this.diagnosticsMenu.actor.visible) {
+            if (this['popup-cooling'] || this['popup-pcie'] || this['popup-health']) {
+                const details = diagnostics?.pending ? 'Collecting readings…' : 'No readings available';
+                rows.push({ id: 'hardware', title: 'Hardware details', details });
+            } else {
+                rows.push({ id: 'empty', title: 'No popup sections visible', details: 'Choose sections in Configure → Popup' });
+            }
+        }
         for (const row of rows) {
             if (!row.formatReadings)
                 continue;
