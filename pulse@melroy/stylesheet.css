@@ -2,6 +2,11 @@
     spacing: 2px;
 }
 
+.pulse-panel-symbol {
+    width: 13px;
+    height: 13px;
+}
+
 .pulse-reading-row {
     padding: 4px 8px;
 }
@@ -20,15 +25,25 @@
 }
 
 .pulse-reading-details {
-    font-size: 0.95em;
+    font-size: 1em;
 }
 
 .pulse-reading-value {
-    font-size: 0.95em;
+    width: 104px;
+    font-size: 1em;
+}
+
+.pulse-chart-box,
+.pulse-chart-plot {
+    width: 160px;
+}
+
+.pulse-chart-plot {
+    height: 44px;
 }
 
 .pulse-chart-scale {
-    font-size: 0.8em;
+    font-size: 0.9em;
     padding-bottom: 2px;
 }
 
@@ -37,7 +52,8 @@
     border: 1px solid #536571;
     border-radius: 4px;
     color: #f0f3f5;
-    font-size: 0.75em;
+    font-size: 0.9em;
+    margin-right: 10px;
     padding: 1px 4px;
 }
 

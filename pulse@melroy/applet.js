@@ -4,9 +4,6 @@ const Settings = imports.ui.settings;
 const { Clutter, Gio, GLib, Pango, St } = imports.gi;
 
 const INFERENCE_SETTINGS_NAME = 'org.melroy.Pulse.InferenceSettings';
-const READING_WIDTH = 84;
-const CHART_WIDTH = 148;
-const CHART_HEIGHT = 36;
 const CHART_NUMBER = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 const PANEL_TEXT_MARGIN = 4;
 const GIB = 1024 ** 3;
@@ -36,8 +33,7 @@ const POPUP_SETTINGS = [
 
 function panelSymbol(kind) {
     const symbol = new St.DrawingArea({
-        width: 13,
-        height: 13,
+        style_class: 'pulse-panel-symbol',
         y_align: Clutter.ActorAlign.CENTER,
     });
     symbol.connect('repaint', area => {
@@ -273,7 +269,7 @@ class ReadingRow extends PopupMenu.PopupBaseMenuItem {
 
         this.metrics = new St.BoxLayout();
         this.values = Array.from({ length: 4 }, () => {
-            const value = new St.Label({ style_class: 'pulse-reading-value', width: READING_WIDTH, x_expand: true });
+            const value = new St.Label({ style_class: 'pulse-reading-value', x_expand: true });
             value.clutter_text.ellipsize = Pango.EllipsizeMode.END;
             this.metrics.add_child(value);
             return value;
@@ -283,7 +279,7 @@ class ReadingRow extends PopupMenu.PopupBaseMenuItem {
 
         this.chartBox = new St.BoxLayout({
             vertical: true,
-            width: CHART_WIDTH,
+            style_class: 'pulse-chart-box',
             y_align: Clutter.ActorAlign.CENTER,
         });
         this.scale = new St.Label({
@@ -292,17 +288,15 @@ class ReadingRow extends PopupMenu.PopupBaseMenuItem {
         });
         const plot = new St.Widget({
             layout_manager: new Clutter.BinLayout(),
-            width: CHART_WIDTH,
-            height: CHART_HEIGHT,
+            style_class: 'pulse-chart-plot',
         });
-        this.chart = new St.DrawingArea({ style_class: 'pulse-chart', width: CHART_WIDTH, height: CHART_HEIGHT });
+        this.chart = new St.DrawingArea({ style_class: 'pulse-chart' });
         this.chart.connect('repaint', area => this.drawChart(area));
         this.latest = new St.Label({
             style_class: 'pulse-chart-latest',
             x_align: Clutter.ActorAlign.END,
             y_align: Clutter.ActorAlign.CENTER,
-            margin_right: 10,
-            translation_y: -9,
+            translation_y: -9 * global.ui_scale,
         });
         plot.add_child(this.chart);
         plot.add_child(this.latest);
@@ -351,9 +345,9 @@ class ReadingRow extends PopupMenu.PopupBaseMenuItem {
             // Keep the label away from the endpoint without flipping sides near the middle.
             const ratio = latest / this.ceiling;
             if (ratio > 0.6)
-                this.latest.translation_y = 9;
+                this.latest.translation_y = 9 * global.ui_scale;
             else if (ratio < 0.4)
-                this.latest.translation_y = -9;
+                this.latest.translation_y = -9 * global.ui_scale;
         }
         this.chart.queue_repaint();
     }
