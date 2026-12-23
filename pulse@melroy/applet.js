@@ -191,6 +191,7 @@ function demoSnapshot(time, elapsed) {
     return {
         time,
         cpu: {
+            name: 'AMD Ryzen Threadripper 7960X 24-Cores',
             busy: reading(1, 38, 89, 46, 22, 68, 11, 3),
             watts: reading(77, 99, 275, 101, 109, 217, 96, 81),
             temperature: reading(38, 51, 72, 67, 55, 66, 49, 41),
@@ -852,14 +853,14 @@ class Pulse extends Applet.TextIconApplet {
         if (this['popup-cpu']) {
             add('cpu', 'CPU', () => [measure(cpuBusy, '%'), measure(cpu.watts, 'W'),
                 measure(cpu.temperature, '°C', 1)], cpuBusy,
-            { kind: 'cpu', label: 'Load', ceiling: 100, unit: '%' });
+            { kind: 'cpu', label: 'Load', ceiling: 100, unit: '%' }, { qualifier: cpu.name });
         }
         if (this['popup-gpu']) {
             for (const gpu of gpus) {
-                add(gpu.id, gpu.name, () => [measure(gpu.busy, '%'), measure(gpu.watts, 'W'),
+                add(gpu.id, 'GPU', () => [measure(gpu.busy, '%'), measure(gpu.watts, 'W'),
                     measure(gpu.hotspot, '°C hot') ?? measure(gpu.temperature, '°C'),
                     measure(gpu.vram, 'GiB VRAM', 1)], gpu.busy,
-                { kind: 'gpu', label: 'Load', ceiling: 100, unit: '%' });
+                { kind: 'gpu', label: 'Load', ceiling: 100, unit: '%' }, { qualifier: gpu.name });
             }
             if (!gpus.length)
                 rows.push({ id: 'gpu', title: 'GPU', details: 'Telemetry unavailable' });
@@ -882,12 +883,13 @@ class Pulse extends Applet.TextIconApplet {
             const utilisation = busy === null ? null : Math.min(busy, 100);
             const throughput = read !== null && write !== null ? read + write : null;
             if (this['popup-disks']) {
-                add(disk.id, disk.name, () => [
+                add(disk.id, 'Disk', () => [
                     directionalReading(read, '↑', 'Read', 'MiB/s'),
                     directionalReading(write, '↓', 'Write', 'MiB/s'),
                     measure(utilisation, '% busy'),
                     measure(disk.temperature, '°C')], throughput,
-                { kind: 'disk', label: 'Read + write', ceiling: 10, unit: 'MiB/s', adaptive: true });
+                { kind: 'disk', label: 'Read + write', ceiling: 10, unit: 'MiB/s', adaptive: true },
+                { qualifier: disk.name });
             }
         }
         if (this['popup-disks'] && !disks.length)

@@ -4,6 +4,7 @@ import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+from functools import lru_cache
 from pathlib import Path
 import math
 import re
@@ -34,6 +35,19 @@ def hwmon(directory):
     return {metadata(path / "name"): path for path in entries(directory, "hwmon*")}
 
 
+@lru_cache(maxsize=1)
+def cpu_model_name():
+    try:
+        with open("/proc/cpuinfo", encoding="utf-8", errors="replace") as info:
+            for line in info:
+                field, _, value = line.partition(":")
+                if field.strip() == "model name" and value.strip():
+                    return value.strip()
+    except OSError:
+        pass
+    return None
+
+
 def cpu_sample():
     with open("/proc/stat", "rb") as stats:
         ticks = [int(value) for value in stats.readline().split()[1:9]]
@@ -41,6 +55,7 @@ def cpu_sample():
     cpu = sensors.get("k10temp") or sensors.get("coretemp")
     socket = sensors.get("amd_hsmp_hwmon")
     return {
+        "name": cpu_model_name(),
         "total": sum(ticks),
         "idle": ticks[3] + ticks[4],
         "temperature": sensor(cpu / "temp1_input", 1000) if cpu else None,
