@@ -138,7 +138,7 @@ def inference_snapshot(port, probe_pool, discovery):
         return poll_listeners(([("127.0.0.1", port, "llama.cpp", True, None)], {}), probe_pool)
     if discovery is not None:
         return discovery.poll(probe_pool)
-    return poll_listeners(group_listeners(local_listeners()), probe_pool, fresh_listener=True)
+    return poll_listeners(group_listeners(local_listeners()), probe_pool)
 
 
 ALL_HARDWARE = frozenset("cpu gpu disks temperatures network memory pressure health cooling pcie".split())

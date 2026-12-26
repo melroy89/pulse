@@ -1,5 +1,6 @@
 """Discover local inference listeners and read their public telemetry."""
 
+from http.client import HTTPException
 import json
 import math
 import os
@@ -7,11 +8,11 @@ from pathlib import Path
 import re
 import stat
 import subprocess
+import sys
 import time
 from threading import Event, Thread, local
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
-
 
 from credentials import lookup_token, normalize_token
 
@@ -19,6 +20,7 @@ from credentials import lookup_token, normalize_token
 PROBE_THREAD = local()
 DISCOVERY_INTERVAL = 5
 STUDIO_REFRESH_INTERVAL = 15
+UNKNOWN_RETRY_INTERVAL = 60
 
 
 DEFAULT_PORTS = {
@@ -46,14 +48,14 @@ def request(opener, base, path, token=None):
             return response.status, response.read(1024 * 1024).decode("utf-8", "replace")
     except HTTPError as error:
         return error.code, ""
-    except OSError:
+    except (OSError, HTTPException, ValueError):
         return 0, ""
 
 
 def as_json(body, expected):
     try:
         value = json.loads(body)
-    except ValueError:
+    except (ValueError, RecursionError):
         value = None
     if isinstance(value, expected):
         return value
@@ -99,9 +101,41 @@ def studio_parent(pid):
     return None
 
 
-def managed_backend_token(pid, port):
+def owns_listener(target):
+    """Match the live loopback listener to a socket still held by its owner."""
+    host, port, _, _, pid = target
+    if not pid or host not in {"127.0.0.1", "[::1]"}:
+        return False
+    sockets = listener_signature()
+    if sockets is None:
+        return target in local_listeners(port)
+
+    # /proc prints each 32-bit address word in native byte order.
+    address = 0x7f000001 if host == "127.0.0.1" else 1
+    word = address.to_bytes(4, sys.byteorder).hex().upper()
+    prefix = "" if host == "127.0.0.1" else "0" * 24
+    endpoint = f"{prefix}{word}:{port:04X}".encode()
+    matches = [inode for local, inode in sockets if local == endpoint]
+    if len(matches) != 1:
+        return False
+
+    owner_socket = f"socket:[{matches[0].decode()}]"
+    try:
+        for fd in (Path("/proc") / pid / "fd").iterdir():
+            try:
+                if os.readlink(fd) == owner_socket:
+                    return True
+            except FileNotFoundError:
+                continue  # Another thread closed this descriptor.
+    except OSError:
+        pass
+    return False
+
+
+def managed_backend_token(target):
     """Use Studio's private key only for its own verified loopback child."""
-    if not studio_parent(pid):
+    _, port, _, _, pid = target
+    if not studio_parent(pid) or not owns_listener(target):
         return None
     proc = Path("/proc") / pid
     auth_dir = Path.home() / ".unsloth/studio/auth"
@@ -209,13 +243,21 @@ def samples(body, metric, mode=None):
     return result
 
 
+def valid_number(value):
+    try:
+        return value if isinstance(value, (int, float)) and math.isfinite(value) else None
+    except OverflowError:
+        return None  # JSON integers can exceed the range of a double.
+
+
+def reading_sum(values):
+    # Sum as doubles so a large integer subtotal cannot overflow conversion mid-sum.
+    return valid_number(sum(values, 0.0)) if values else None
+
+
 def total(body, metric):
     values = samples(body, metric)
-    return sum(value for _, value in values) if values else None
-
-
-def valid_number(value):
-    return value if isinstance(value, (int, float)) and math.isfinite(value) else None
+    return valid_number(sum(value for _, value in values)) if values else None
 
 
 def decoded_slots(slots):
@@ -231,7 +273,7 @@ def decoded_slots(slots):
     return counters
 
 
-def probe(target, *, fresh_listener=True, rescan=None):
+def probe(target, *, rescan=None):
     host, port, hint, confirmed, owner = target
     base = f"http://{host}:{port}"
     # Reuse the opener on this worker to avoid allocating handlers on every poll.
@@ -250,24 +292,28 @@ def probe(target, *, fresh_listener=True, rescan=None):
     def get(path):
         nonlocal token, keyring_status, authorization_required, authentication, managed
         status, response = request(opener, base, path, token)
-        if status == 0 and rescan is not None:
-            rescan.set()
         if status in {401, 403} and not authentication:
             authentication = True
             token, keyring_status = lookup_token(base)
-            if not token and hint == "llama.cpp":
-                # A cached port can be rebound. Recheck ownership before using a managed key.
-                if owner and (fresh_listener or target in local_listeners(port)):
-                    token = managed_backend_token(owner, port)
-                    managed = bool(token)
+            if not token and hint == "llama.cpp" and owner:
+                token = managed_backend_token(target)
+                managed = bool(token)
             if token:
                 status, response = request(opener, base, path, token)
+        if status == 0 and rescan is not None:
+            rescan.set()
         if status in {401, 403}:
             authorization_required = True
         return status, response
 
     def annotated(server):
         managed_ok = managed and not authorization_required
+        if authorization_required:
+            # Public counters can remain usable when a protected route rejects the token.
+            failure = "token-rejected" if token else keyring_status or "auth"
+            server["authentication_status"] = failure
+            if server["status"] != "online":
+                server["status"] = failure
         return result | server | {
             "authentication": authentication and not managed_ok,
             "has_token": bool(token) and not managed,
@@ -292,7 +338,7 @@ def probe(target, *, fresh_listener=True, rescan=None):
                 "engine": hint if confirmed else "llama.cpp",
                 "status": "online", "generated": generated,
                 "active": len(active) if slots else total(metrics, "llamacpp:requests_processing"),
-                "throughput": sum(rates) if rates else None,
+                "throughput": reading_sum(rates),
                 "slots": decoded_slots(active),
             })
     if "vllm:" in metrics:
@@ -301,7 +347,7 @@ def probe(target, *, fresh_listener=True, rescan=None):
             models = {model for model, _ in counters if model}
             return annotated({
                 "engine": "vLLM", "status": "online",
-                "generated": sum(value for _, value in counters),
+                "generated": valid_number(sum(value for _, value in counters)),
                 "active": total(metrics, "vllm:num_requests_running"),
                 "model": next(iter(models)) if len(models) == 1 else None,
             })
@@ -327,12 +373,12 @@ def probe(target, *, fresh_listener=True, rescan=None):
                         counts.append(count)
             if counts:
                 return annotated({"engine": "SGLang", "status": "online",
-                                 "generated": sum(counts),
-                                 "active": sum(running) if running else None})
+                                 "generated": reading_sum(counts),
+                                 "active": reading_sum(running)})
         if decode:
             return annotated({
                 "engine": "SGLang", "status": "online",
-                "generated": sum(value for _, value in decode),
+                "generated": valid_number(sum(value for _, value in decode)),
                 "active": total(metrics, "sglang:num_running_reqs"),
             })
     if hint == "Ollama":
@@ -345,10 +391,7 @@ def probe(target, *, fresh_listener=True, rescan=None):
     if hint == "Unsloth Studio":
         get("/api/inference/status")
     if confirmed or authorization_required:
-        status = "no-metrics"
-        if authorization_required:
-            status = "token-rejected" if token else keyring_status or "auth"
-        return annotated({"engine": hint or "Inference", "status": status})
+        return annotated({"engine": hint or "Inference", "status": "no-metrics"})
     return None
 
 
@@ -370,6 +413,8 @@ class InferenceDiscovery:
 
     def __init__(self):
         self.state = None
+        self.last_signature = None
+        self.retry_after = {}
         self.first_scan = Event()
         self.rescan = Event()
         self.stop = Event()
@@ -395,7 +440,7 @@ class InferenceDiscovery:
                 if targets is None:
                     self.rescan.set()  # Retry next cycle even without readable socket tables.
                 else:
-                    self.state = group_listeners(targets), {}
+                    self.state = group_listeners(targets), {}, signature
                     previous = signature
                 self.first_scan.set()
             self.stop.wait(DISCOVERY_INTERVAL)
@@ -406,15 +451,27 @@ class InferenceDiscovery:
             self.first_scan.wait(timeout=0.3)
         if self.state is None:
             return None
-        listeners, routes = self.state
-        return poll_listeners(listeners, probe_pool, routes=routes, rescan=self.rescan)
+        listeners, routes, signature = self.state
+        # Only the sampler updates cooldowns. Unrelated listener churn and
+        # repeated owner scans should not restart probes on a quiet port.
+        if signature is not self.last_signature:
+            changed = (signature or set()) ^ (self.last_signature or set())
+            ports = {int(address[-4:], 16) for address, _ in changed}
+            self.retry_after = {target: deadline for target, deadline in self.retry_after.items()
+                                if target[1] not in ports and target in listeners[0]}
+            self.last_signature = signature
+        return poll_listeners(listeners, probe_pool, routes=routes, rescan=self.rescan,
+                              retry_after=self.retry_after)
 
 
-def poll_listeners(listeners, probe_pool, *, fresh_listener=False, routes=None, rescan=None):
+def poll_listeners(listeners, probe_pool, *, routes=None, rescan=None, retry_after=None):
     primary, backends = listeners
+    if retry_after:
+        now = time.monotonic()
+        primary = [target for target in primary if retry_after.get(target, 0) <= now]
 
-    def sample(target):
-        return probe(target, fresh_listener=fresh_listener, rescan=rescan)
+    if not primary:
+        return []
 
     def preferred_probe(target):
         # Each primary has one worker per sample. Only remember successful routes.
@@ -423,19 +480,19 @@ def poll_listeners(listeners, probe_pool, *, fresh_listener=False, routes=None, 
         if preferred:
             child, studio, expires = preferred
             if time.monotonic() < expires:
-                backend = sample(child)
+                backend = probe(child, rescan=rescan)
                 if backend and backend["status"] == "online":
                     return studio_sample(studio, backend)
                 failed_child = child
             del routes[target]
 
-        studio = sample(target)
+        studio = probe(target, rescan=rescan)
         if target[2] != "Unsloth Studio" or (studio and studio["status"] == "online"):
             return studio
         for child in backends.get(target[4], ()):
             if child == failed_child:
                 continue
-            backend = sample(child)
+            backend = probe(child, rescan=rescan)
             if backend and backend["status"] == "online":
                 if routes is not None:
                     routes[target] = child, studio, time.monotonic() + STUDIO_REFRESH_INTERVAL
@@ -444,9 +501,18 @@ def poll_listeners(listeners, probe_pool, *, fresh_listener=False, routes=None, 
 
     # The collector already runs inference concurrently with hardware sampling.
     if len(primary) == 1:
-        server = preferred_probe(primary[0])
-        return [server] if server else []
-    return [server for server in probe_pool.map(preferred_probe, primary) if server]
+        results = [preferred_probe(primary[0])]
+    else:
+        results = probe_pool.map(preferred_probe, primary)
+    servers = []
+    for target, server in zip(primary, results):
+        if server is not None:
+            servers.append(server)
+            if retry_after:
+                retry_after.pop(target, None)
+        elif retry_after is not None and not target[3]:
+            retry_after[target] = time.monotonic() + UNKNOWN_RETRY_INTERVAL
+    return servers
 
 
 def studio_sample(studio, backend):
@@ -455,6 +521,6 @@ def studio_sample(studio, backend):
         key: backend.get(key) for key in
         ("telemetry_id", "generated", "status", "active", "throughput", "slots")
     } | {
-        "authentication_status": studio["status"],
+        "authentication_status": studio.get("authentication_status", studio["status"]),
         "managed_authentication": backend["managed_authentication"],
     }
